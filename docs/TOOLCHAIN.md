@@ -76,7 +76,25 @@ setx PY_PYTHON 3.12                              # permanently
 
 ## Repairing a broken PlatformIO penv
 
-Do this *after* installing system Python, or it will just break again.
+**You may not need to.** `penv` exists only for `platformio.exe` and the VS Code
+extension; the "skip penv entirely" route below installs Core into a Python of
+your choosing and ignores it completely. If you are happy on the command line,
+just clear the half-installed platform (the last two commands in the block
+below) and go straight there.
+
+If you do want the extension working, note that Windows will refuse to delete
+`penv` while anything is running out of it -- you get
+`Access to the path 'python.exe' is denied` and a pile of
+`The directory is not empty`. **Close VS Code completely first**, then:
+
+```powershell
+Get-Process | Where-Object { $_.Path -like "$env:USERPROFILE\.platformio\*" } | Stop-Process -Force
+```
+
+That filter matches only processes running from under `.platformio`, so it will
+not disturb unrelated Python work.
+
+Then:
 
 ```powershell
 # 1. Remove the broken virtualenv and the half-installed platform
