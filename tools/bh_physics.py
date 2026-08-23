@@ -635,9 +635,16 @@ def stream_trajectory(phi_entry, r_entry, n=96, b=STREAM_B, r_far=STREAM_R_FAR,
 # Starfield
 # ==========================================================================
 
-def make_stars(count=STAR_COUNT, seed=7):
+def make_stars(count=None, seed=7):
     """Random stars on the sphere with a Pareto brightness tail and Planckian
-    colours (PLAN_2 sec.5)."""
+    colours (PLAN_2 sec.5).
+
+    `count` defaults to STAR_COUNT read at CALL time, not at definition time --
+    the baker raises STAR_COUNT for its high-detail presets, and a default
+    argument would have bound the old value and silently ignored it.
+    """
+    if count is None:
+        count = STAR_COUNT
     rng = np.random.default_rng(seed)
     u = rng.random(count) * 2.0 - 1.0
     a = rng.random(count) * 2.0 * np.pi

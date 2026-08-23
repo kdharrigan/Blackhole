@@ -89,7 +89,8 @@ void bh_hud_report(uint32_t now_ms)
         Serial.printf("  mic %5.1f dB (floor %5.1f, +%4.1f) gain %3u%s",
                       a->db, a->floor_db, a->excess_db,
                       (unsigned)bh_audio_gain(now_ms), a->onset ? " HIT" : "");
-    if (a->active) Serial.printf(" pk%5d", (int)a->raw_peak);
+    if (a->active) Serial.printf(" pk%5d%s", (int)a->raw_peak,
+                                 bh_audio_is_synthetic() ? " SYNTH" : "");
     else
         Serial.print("  mic INACTIVE (no codec -- see the I2C scan at boot)");
 #endif

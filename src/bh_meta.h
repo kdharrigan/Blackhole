@@ -5,7 +5,7 @@
 
 // Content hash of every baked asset; printed at boot so a firmware image and
 // its LUTs can never be silently mismatched.
-#define BH_LUT_HASH        "e2db06f8499f4875"
+#define BH_LUT_HASH        "a9c1ad5c9789d57a"
 
 #define BH_RENDER_W        240
 #define BH_RENDER_H        240
@@ -19,7 +19,7 @@
 #define BH_RAMP_N          256
 #define BH_OVERLAY_NR      64
 #define BH_OVERLAY_NPHI    128
-#define BH_N_TRAJ          24
+#define BH_N_TRAJ          72
 #define BH_TRAJ_ROWS       64
 
 // Scene constants, for the HUD and for asserts
@@ -56,7 +56,7 @@
 #define BH_SCREEN_BYTES    115200u
 #define BH_TURB_BYTES      65536u
 #define BH_RAMP_BYTES      768u
-#define BH_TRAJ_BYTES      4608u
+#define BH_TRAJ_BYTES      13824u
 #define BH_SND_BYTES       115200u
 #define BH_SND_FRONT_BYTES 256u
 #define BH_SND_RAMP_BYTES  768u

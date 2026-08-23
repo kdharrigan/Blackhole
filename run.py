@@ -20,8 +20,12 @@ PY = sys.executable          # the interpreter running this, whatever it is call
 TASKS = {
     'deps':    ("install the Python packages the tools need",
                 [[PY, '-m', 'pip', 'install', '-r', 'tools/requirements.txt']]),
-    'bake':    ("re-trace the geodesics and rebuild assets/*.bin (~65 s)",
+    'bake':    ("re-trace the geodesics and rebuild assets/*.bin (~70 s)",
                 [[PY, 'tools/generate_lut.py']]),
+    'bake-max': ("same, at maximum detail: 6x6 sub-sampling, 15x15 in the "
+                 "photon-ring annulus, 12000 stars, 72 stream stamps (~5 min, "
+                 "and costs the firmware nothing)",
+                 [[PY, 'tools/generate_lut.py', '--detail', 'max']]),
     'assets':  ("regenerate src/bh_assets_data.cpp from assets/*.bin",
                 [[PY, 'tools/bin2header.py']]),
     'test':    ("integrator vs closed-form Schwarzschild",

@@ -515,7 +515,7 @@ def write_meta(cfg, digest, x_max, fmax, omega, sizes):
 #define BH_RAMP_N          {RAMP_N}
 #define BH_OVERLAY_NR      {F.OVERLAY_NR}
 #define BH_OVERLAY_NPHI    {F.OVERLAY_NPHI}
-#define BH_N_TRAJ          {N_TRAJ}
+#define BH_N_TRAJ          {cfg.n_traj}
 #define BH_TRAJ_ROWS       {TRAJ_ROWS}
 
 // Scene constants, for the HUD and for asserts
@@ -597,8 +597,29 @@ def main(argv=None):
     ap.add_argument('--snd-period', type=int, default=2400,
                     help='ms for the acoustic wavefronts to advance one full '
                          'u8 phase wrap (BH_SND_WAVES wavelengths)')
+    ap.add_argument('--detail', choices=['normal', 'high', 'max'], default=None,
+                    help='preset for everything that costs bake time but NOT '
+                         'runtime: sub-sampling, starfield density, stream '
+                         'stamp count.  high ~3 min, max ~5 min.')
+    ap.add_argument('--stars', type=int, default=None,
+                    help='starfield count (default %d)' % P.STAR_COUNT)
+    ap.add_argument('--n-traj', type=int, default=None,
+                    help='stream fan stamps, one per bezel angle (default %d)'
+                         % N_TRAJ)
     ap.add_argument('--quick', action='store_true', help='ss=1, ring-ss=2')
     a = ap.parse_args(argv)
+    if a.detail == 'high':
+        a.ss, a.ring_ss = 5, 13
+        if a.stars is None: a.stars = 9000
+        if a.n_traj is None: a.n_traj = 48
+    elif a.detail == 'max':
+        a.ss, a.ring_ss = 6, 15
+        if a.stars is None: a.stars = 12000
+        if a.n_traj is None: a.n_traj = 72
+    if a.stars is not None:
+        P.STAR_COUNT = a.stars
+    if a.n_traj is None:
+        a.n_traj = N_TRAJ
     if a.quick:
         a.ss, a.ring_ss = 1, 2
 
@@ -607,6 +628,7 @@ def main(argv=None):
     cfg.hit_slots = a.hit_slots
     cfg.turb_phi_scale = a.turb_phi_scale
     cfg.snd_period = a.snd_period
+    cfg.n_traj = a.n_traj
 
     t0 = time.time()
     x_max = shading_x_max()
@@ -631,7 +653,7 @@ def main(argv=None):
     screen = bake_screen(a.w, a.h, cam)
 
     print("[6/7] stream fan stamps")
-    traj = bake_trajectories()
+    traj = bake_trajectories(a.n_traj)
 
     print("[7/7] acoustic wavefronts")
     snd_lut, snd_amp_max = bake_acoustic(*snd)

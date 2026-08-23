@@ -200,6 +200,8 @@ void bh_audio_tick(uint32_t now_ms)
 
 const bh_audio_state_t *bh_audio_state(void) { return &s_st; }
 
+bool bh_audio_is_synthetic(void) { return s_synthetic; }
+
 uint16_t bh_audio_gain(uint32_t now_ms)
 {
     if (!s_st.active) return 0;

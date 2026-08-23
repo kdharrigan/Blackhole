@@ -48,6 +48,11 @@ uint16_t bh_audio_gain(uint32_t now_ms);
 // for exercising the visual with no codec fitted.
 void bh_audio_use_synthetic(float level, bool pulse);
 
+// True when the level is coming from the synthetic generator rather than the
+// microphone.  The HUD prints it, because a synthetic clap on a fixed cycle is
+// otherwise indistinguishable from a working mic.
+bool bh_audio_is_synthetic(void);
+
 #ifdef __cplusplus
 }
 #endif

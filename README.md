@@ -358,6 +358,37 @@ the board.
 
 ---
 
+## How much detail this board can hold
+
+Two of the three levers are free and one is a wall.
+
+**Free — bake time only, zero runtime cost.** `--detail high` and `--detail max`
+raise the per-pixel sub-sampling (3x3 to 5x5 or 6x6), the photon-ring annulus
+sub-sampling (7x7 to 13x13 or 15x15), the starfield (4200 to 9000 or 12000) and
+the stream stamp count (24 to 48 or 72 bezel angles). The bake goes from ~70 s
+to 3-5 minutes; the firmware does not notice, because all of it lands in tables
+it was already reading.
+
+**Capped — the turbulence texture cannot exceed 256x256.** The azimuth index the
+inner loop adds into is a `uint8`, so there are 256 azimuth entries and no more.
+Raising it means widening that index, which costs a byte per pixel of LUT and an
+extra operation in the hot loop. Architectural, not an oversight.
+
+**The wall — render resolution.** PLAN_2 sec.3 rule 1 requires the render buffer
+in internal SRAM, and the acoustic layer needs a second one. At 240x240 that is
+115 KB of about 190 KB free. At 480x480 it would be 460 KB, which does not
+exist, so native-resolution rendering would need a band-based restructure. And
+the render pass would do 4x the work: 16.5 ms becomes ~66 ms, against a blit
+that stays at ~54 ms because it writes the same 450 KB either way. Roughly
+8 fps for 4x the pixels.
+
+That trade is available and it is not obviously wrong for a screensaver, but it
+is a restructure rather than a flag, so it is not done here.
+
+The honest summary: this board is **bandwidth-limited, not detail-limited**.
+Everything that lives in flash can be made richer for free. Everything that
+needs another 450 KB through PSRAM every frame cannot.
+
 ## Deviations from PLAN_2, and why
 
 These are deliberate and measured. Each one is a place where the plan's stated

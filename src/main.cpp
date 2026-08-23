@@ -111,10 +111,17 @@ void setup()
 #endif
 
 #if BH_ACOUSTIC
+    // Real microphone FIRST, synthetic only as a fallback.  Forcing synthetic
+    // up front produced a clap every six seconds that looks exactly like a
+    // working mic on a timer, which is worse than no sound at all -- you cannot
+    // tell the simulation from the hardware.
+    if (!bh_audio_init()) {
 #if BH_SYNTHETIC_AUDIO
-    bh_audio_use_synthetic(0.05f, true);   // quiet room + a clap every 6 s
+        Serial.println("bh_audio: falling back to a synthetic clap every 6 s");
+        bh_audio_use_synthetic(0.05f, true);
+        bh_audio_init();
 #endif
-    bh_audio_init();                       // failure is non-fatal: no sound
+    }
 #endif
 
     if (!screensaver_init()) {
