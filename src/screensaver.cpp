@@ -8,6 +8,7 @@
 #include "bh_blit.h"
 #include "bh_display.h"
 #include "bh_feed.h"
+#include "bh_audio.h"
 #include "bh_hud.h"
 #include "bh_sensor_ring.h"
 
@@ -131,6 +132,15 @@ static void draw(uint32_t now)
     } else {
         bh_feed_glow(&s_frame, nullptr, 0);
     }
+
+    // Microphone -> acoustic layer.  Silence costs a memset and nothing else.
+#if BH_ACOUSTIC
+    bh_audio_tick(now);
+    uint16_t snd_gain = bh_audio_gain(now);
+    if (s_frame.fade_q8 != 256)
+        snd_gain = (uint16_t)((snd_gain * s_frame.fade_q8) >> 8);
+    bh_render_acoustic(s_anim_ms, snd_gain);
+#endif
 
     bh_render_frame(&s_frame);
     const uint32_t t1 = micros();

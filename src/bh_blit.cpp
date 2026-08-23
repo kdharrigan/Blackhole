@@ -28,6 +28,20 @@ static const uint8_t kBayer[16] = {
 };
 
 extern uint8_t *bh_index_buf;
+extern uint8_t *bh_snd_buf;
+
+#if BH_ACOUSTIC
+// Shift-replicate expansion of the baked RGB565 sky.  The sound field is mostly
+// OUTSIDE the disk, so it has to composite over the sky as well -- which means
+// unpacking rather than blitting the sky word straight through.
+static inline void sky565_to_888(uint16_t c, int *r, int *g, int *b)
+{
+    const int r5 = (c >> 11) & 0x1F, g6 = (c >> 5) & 0x3F, b5 = c & 0x1F;
+    *r = (r5 << 3) | (r5 >> 2);
+    *g = (g6 << 2) | (g6 >> 4);
+    *b = (b5 << 3) | (b5 >> 2);
+}
+#endif
 
 void bh_blit(uint16_t *dst, uint32_t frame)
 {
@@ -41,6 +55,10 @@ void bh_blit(uint16_t *dst, uint32_t frame)
     for (int sy = 0; sy < BH_RENDER_H; sy++) {
         const uint8_t  *idx = bh_index_buf + (size_t)sy * BH_RENDER_W;
         const uint16_t *sky = bh_sky_data  + (size_t)sy * BH_RENDER_W;
+#if BH_ACOUSTIC
+        const uint8_t  *snd = bh_snd_buf ? bh_snd_buf + (size_t)sy * BH_RENDER_W
+                                         : nullptr;
+#endif
 
         for (int dy = 0; dy < 2; dy++) {
             uint16_t *out = dst + (size_t)(sy * 2 + dy) * BH_PANEL_W;
@@ -49,6 +67,34 @@ void bh_blit(uint16_t *dst, uint32_t frame)
 #endif
             for (int sx = 0; sx < BH_RENDER_W; sx++) {
                 const uint8_t i = idx[sx];
+#if BH_ACOUSTIC
+                const uint8_t sv = snd ? snd[sx] : 0;
+                if (sv) {
+                    int r, g, b;
+                    if (i) {
+                        const uint8_t *p = bh_ramp_data + (size_t)i * 3;
+                        r = p[0]; g = p[1]; b = p[2];
+                    } else {
+                        sky565_to_888(sky[sx], &r, &g, &b);
+                    }
+                    const uint8_t *sp = bh_snd_ramp_data + (size_t)sv * 3;
+                    r += sp[0]; g += sp[1]; b += sp[2];
+                    for (int dx = 0; dx < 2; dx++) {
+#if BH_DITHER
+                        const int t = (int)brow[((sx * 2 + dx) + ox) & 3];
+                        int rr = r + (t >> 1), gg = g + (t >> 2), bb = b + (t >> 1);
+#else
+                        int rr = r, gg = g, bb = b;
+#endif
+                        if (rr < 0) rr = 0; else if (rr > 255) rr = 255;
+                        if (gg < 0) gg = 0; else if (gg > 255) gg = 255;
+                        if (bb < 0) bb = 0; else if (bb > 255) bb = 255;
+                        *out++ = (uint16_t)(((rr & 0xF8) << 8) |
+                                            ((gg & 0xFC) << 3) | (bb >> 3));
+                    }
+                    continue;
+                }
+#endif
                 if (!i) {
                     // Sky: already baked as RGB565, and stars are point
                     // features, so there is nothing to dither.

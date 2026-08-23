@@ -22,6 +22,7 @@ SOURCES = [
     'src/bh_display.cpp',
     'src/bh_touch.cpp',
     'src/bh_sensor_ring.cpp',
+    'src/bh_audio.cpp',
     'src/bh_hud.cpp',
     'src/screensaver.cpp',
     'src/main.cpp',

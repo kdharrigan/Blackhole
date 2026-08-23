@@ -38,6 +38,7 @@
 #endif
 
 uint8_t *bh_index_buf = nullptr;
+uint8_t *bh_snd_buf = nullptr;
 
 #define BH_NPIX ((size_t)BH_RENDER_W * BH_RENDER_H)
 
@@ -54,6 +55,11 @@ bool bh_render_init(void)
         { "turb", bh_turb_size, BH_TURB_BYTES },
         { "ramp", bh_ramp_size, BH_RAMP_BYTES },
         { "traj", bh_traj_size, BH_TRAJ_BYTES },
+#if BH_ACOUSTIC
+        { "snd", bh_snd_size, BH_SND_BYTES },
+        { "snd_front", bh_snd_front_size, BH_SND_FRONT_BYTES },
+        { "snd_ramp", bh_snd_ramp_size, BH_SND_RAMP_BYTES },
+#endif
 #if BH_FEED_GLOW
         { "screen", bh_screen_size, BH_SCREEN_BYTES },
 #endif
@@ -86,6 +92,23 @@ bool bh_render_init(void)
         }
     }
     memset(bh_index_buf, 0, BH_NPIX);
+
+#if BH_ACOUSTIC
+    if (!bh_snd_buf) {
+#ifdef ARDUINO
+        bh_snd_buf = (uint8_t *)heap_caps_malloc(BH_NPIX, MALLOC_CAP_INTERNAL |
+                                                          MALLOC_CAP_8BIT);
+#else
+        bh_snd_buf = (uint8_t *)malloc(BH_NPIX);
+#endif
+        if (!bh_snd_buf) {
+            BH_LOG("bh_render: no internal SRAM for the acoustic buffer\n");
+            return false;
+        }
+    }
+    memset(bh_snd_buf, 0, BH_NPIX);
+#endif
+
     BH_LOG("bh_render: %dx%d, LUT hash %s, index buffer %u B internal\n",
            BH_RENDER_W, BH_RENDER_H, BH_LUT_HASH, (unsigned)BH_NPIX);
     return true;
@@ -93,6 +116,14 @@ bool bh_render_init(void)
 
 void bh_render_deinit(void)
 {
+    if (bh_snd_buf) {
+#ifdef ARDUINO
+        heap_caps_free(bh_snd_buf);
+#else
+        free(bh_snd_buf);
+#endif
+        bh_snd_buf = nullptr;
+    }
     if (bh_index_buf) {
 #ifdef ARDUINO
         heap_caps_free(bh_index_buf);
@@ -121,6 +152,44 @@ void bh_render_phase(bh_frame_t *f, uint32_t t_ms)
         uint32_t acc = (uint32_t)(t_ms * bh_omega_q[r]);
         f->phase[r] = (uint8_t)(0u - (uint8_t)(acc >> 16));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Acoustic wavefronts
+//
+// Sound is a pressure wave riding the infalling gas.  The bake already did the
+// hard part: because the wave slab sits perpendicular to the view axis, each
+// ray crosses it once at essentially fixed radius, so the whole line-of-sight
+// integral collapsed to a phase byte and an amplitude byte.  Marching the
+// fronts inward is then the same one-add trick the disk's rotation uses.
+// ---------------------------------------------------------------------------
+
+void bh_render_acoustic(uint32_t t_ms, uint16_t gain)
+{
+#if BH_ACOUSTIC
+    if (!bh_snd_buf) return;
+    if (!gain) {
+        memset(bh_snd_buf, 0, BH_NPIX);
+        return;
+    }
+    // One full u8 wrap spans BH_SND_WAVES wavelengths in BH_SND_PERIOD_MS.
+    const uint8_t tph = (uint8_t)(((uint64_t)t_ms * 256u) / BH_SND_PERIOD_MS);
+    const uint8_t *src = bh_snd_data;
+    uint8_t *dst = bh_snd_buf;
+
+    for (size_t i = 0; i < BH_NPIX; i++, src += 2) {
+        const uint8_t a = src[1];
+        const uint8_t amp = (uint8_t)(a & 0x7F);
+        if (!amp) { dst[i] = 0; continue; }
+        const uint8_t ph = (uint8_t)(src[0] + tph);
+        int v = (amp * bh_snd_front_data[ph]) >> 8;
+        v = (v * gain) >> 8;
+        if (v > 127) v = 127;
+        dst[i] = v ? (uint8_t)(v | (a & 0x80)) : 0;
+    }
+#else
+    (void)t_ms; (void)gain;
+#endif
 }
 
 // ---------------------------------------------------------------------------

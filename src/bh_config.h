@@ -32,6 +32,12 @@
 #define BH_DITHER_ANIMATE 1
 #endif
 
+// Acoustic layer: microphone-driven wavefronts falling into the hole.
+// Costs 2 B/px of flash (115 KB at 240x240) plus 1 B/px of internal SRAM.
+#ifndef BH_ACOUSTIC
+#define BH_ACOUSTIC 1
+#endif
+
 // Bezel entry glow (needs bh_screen.bin, 2 B/px of flash).  Compile out to
 // save 115 KB if the sensor ring is not fitted.
 #ifndef BH_FEED_GLOW

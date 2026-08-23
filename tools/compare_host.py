@@ -36,8 +36,10 @@ def build(cc):
 def main(argv):
     del argv
     # (t_ms, lamp bezel angle or None)
-    cases = [(0.0, None), (1500.0, None), (4321.0, None),
-             (0.0, 45.0), (2000.0, 300.0), (7777.0, 137.0)]
+    # (t_ms, lamp bezel angle or None, acoustic gain 0..256)
+    cases = [(0.0, None, 0), (1500.0, None, 0), (4321.0, None, 0),
+             (0.0, 45.0, 0), (2000.0, 300.0, 0), (7777.0, 137.0, 0),
+             (600.0, None, 256), (2100.0, None, 140), (5000.0, 45.0, 256)]
 
     cc = hostcc.find()
     if cc is None:
@@ -51,17 +53,19 @@ def main(argv):
     W, H = int(meta['BH_PANEL_W']), int(meta['BH_PANEL_H'])
 
     worst = 0
-    for t, lamp in cases:
-        tag = f"{int(t)}_{'none' if lamp is None else int(lamp)}"
+    for t, lamp, sg in cases:
+        tag = f"{int(t)}_{'none' if lamp is None else int(lamp)}_{sg}"
         raw = os.path.join(ROOT, 'build_host', f'frame_{tag}.raw')
         cmd = [BIN, str(int(t)), raw, os.path.join(ROOT, 'assets')]
         lobes = []
+        cmd += [str(lamp) if lamp is not None else '0',
+                '1.0' if lamp is not None else '0.0', str(sg)]
         if lamp is not None:
-            cmd += [str(lamp), '1.0']
             lobes = [F.Lobe(np.radians(lamp), 1.0, 0.95)]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
         got = np.fromfile(raw, np.uint16).reshape(H, W)
-        want = V.render_frame(assets, meta, t_ms=t, lobes=lobes, upscale=2, frame=0)
+        want = V.render_frame(assets, meta, t_ms=t, lobes=lobes, upscale=2,
+                              frame=0, snd_gain=sg)
 
         same = int((got == want).sum())
         pct = 100.0 * same / got.size
@@ -69,7 +73,7 @@ def main(argv):
         # the small thing it is rather than a bare "not equal"
         d = np.abs(P.rgb565_to_rgb8(got).astype(int) -
                    P.rgb565_to_rgb8(want).astype(int))
-        print(f"  t={t:8.0f} ms lamp={str(lamp):>5} : exact {pct:6.2f}%   "
+        print(f"  t={t:7.0f} lamp={str(lamp):>5} snd={sg:3d} : exact {pct:6.2f}%   "
               f"max channel delta {d.max():3d}   mean {d.mean():.4f}")
         worst = max(worst, d.max())
 

@@ -72,6 +72,11 @@ class Assets:
         self.ramp = np.fromfile(os.path.join(ASSETS, 'bh_ramp.bin'), np.uint8).reshape(-1, 3)
         self.traj = np.fromfile(os.path.join(ASSETS, 'bh_traj.bin'), np.uint8).reshape(
             int(meta['BH_N_TRAJ']), int(meta['BH_TRAJ_ROWS']), 3)
+        self.snd = np.fromfile(os.path.join(ASSETS, 'bh_snd.bin'),
+                               np.uint8).reshape(h, w, 2)
+        self.snd_front = np.fromfile(os.path.join(ASSETS, 'bh_snd_front.bin'), np.uint8)
+        self.snd_ramp = np.fromfile(os.path.join(ASSETS, 'bh_snd_ramp.bin'),
+                                    np.uint8).reshape(-1, 3)
 
 
 # ==========================================================================
@@ -145,6 +150,26 @@ def glow_tables(lobes, meta):
     return np.clip(ga, 0, 255).astype(np.uint8), np.clip(gr, 0, 255).astype(np.uint8)
 
 
+def render_acoustic(assets, meta, t_ms=0, snd_gain=256):
+    """The acoustic layer, arithmetically identical to bh_render_acoustic().
+
+    One u8 add marches the wavefronts inward, exactly as the disk's phase table
+    turns the gas.  Returns a (h, w) uint8 where bit 7 is the tint and bits 0..6
+    the intensity, so the byte indexes bh_snd_ramp directly.
+    """
+    if snd_gain <= 0:
+        return np.zeros(assets.snd.shape[:2], dtype=np.uint8)
+    period = int(meta['BH_SND_PERIOD_MS'])
+    tphase = int(round(t_ms * 256.0 / period)) & 0xFF
+    ph = (assets.snd[:, :, 0].astype(np.int32) + tphase) & 0xFF
+    f = assets.snd_front[ph].astype(np.int32)
+    a = assets.snd[:, :, 1].astype(np.int32)
+    v = ((a & 0x7F) * f) >> 8
+    v = (v * int(snd_gain)) >> 8
+    v = np.clip(v, 0, 127)
+    return np.where(v > 0, v | (a & 0x80), 0).astype(np.uint8)
+
+
 def render_indices(assets, meta, t_ms=0, lobes=None, gain_num=256):
     """The per-pixel inner loop, vectorised but arithmetically identical to the
     C version: u8 adds that wrap, one 8x8->8 multiply, two shifts, one clamp.
@@ -202,7 +227,17 @@ def render_indices(assets, meta, t_ms=0, lobes=None, gain_num=256):
     return idx
 
 
-def blit(assets, idx, upscale=2, dither=True, dither_offset=(0, 0)):
+def _rgb565_to_888(packed):
+    """Shift-replicate expansion, the same one bh_blit.cpp uses."""
+    r = (packed >> 11) & 0x1F
+    g = (packed >> 5) & 0x3F
+    b = packed & 0x1F
+    return np.stack([(r << 3) | (r >> 2),
+                     (g << 2) | (g >> 4),
+                     (b << 3) | (b >> 2)], axis=-1).astype(np.int32)
+
+
+def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0)):
     """2x upscale + ordered Bayer dither into RGB565, mirroring bh_blit.cpp.
 
     The dither is evaluated at *destination* resolution, which is why the
@@ -212,8 +247,19 @@ def blit(assets, idx, upscale=2, dither=True, dither_offset=(0, 0)):
     H, W = h * upscale, w * upscale
     src = np.repeat(np.repeat(idx, upscale, axis=0), upscale, axis=1)
     sky = np.repeat(np.repeat(assets.sky, upscale, axis=0), upscale, axis=1)
+    snd_up = (np.repeat(np.repeat(snd, upscale, axis=0), upscale, axis=1)
+              if snd is not None else None)
 
     rgb = assets.ramp[src].astype(np.int32)                 # RGB888 from the ramp
+    if snd_up is not None:
+        # The sound field is mostly OUTSIDE the disk, so it has to composite
+        # over the sky too -- which means unpacking the baked RGB565 sky rather
+        # than blitting it straight through.
+        lit = snd_up != 0
+        if lit.any():
+            base = np.where((src == 0)[:, :, None], _rgb565_to_888(sky), rgb)
+            rgb = np.where(lit[:, :, None],
+                           base + assets.snd_ramp[snd_up].astype(np.int32), rgb)
     yy, xx = np.mgrid[0:H, 0:W]
     if dither:
         b = P.BAYER4[(yy + dither_offset[1]) & 3,
@@ -224,15 +270,18 @@ def blit(assets, idx, upscale=2, dither=True, dither_offset=(0, 0)):
     out = ((rgb[:, :, 0] >> 3) << 11) | ((rgb[:, :, 1] >> 2) << 5) | (rgb[:, :, 2] >> 3)
 
     is_sky = src == 0
+    if snd_up is not None:
+        is_sky = is_sky & (snd_up == 0)
     out = np.where(is_sky, sky, out).astype(np.uint16)
     return out
 
 
 def render_frame(assets, meta, t_ms=0, lobes=None, upscale=2, gain_num=256,
-                 dither=True, frame=0):
+                 dither=True, frame=0, snd_gain=0):
     idx = render_indices(assets, meta, t_ms, lobes, gain_num)
+    snd = render_acoustic(assets, meta, t_ms, snd_gain) if snd_gain else None
     off = (frame & 3, (frame * 3) & 3)      # animate the dither matrix offset
-    return blit(assets, idx, upscale, dither, off)
+    return blit(assets, idx, snd, upscale, dither, off)
 
 
 def main(argv=None):
@@ -246,6 +295,8 @@ def main(argv=None):
     ap.add_argument('--lamp-width', type=float, default=22.0)
     ap.add_argument('--zones', type=int, default=F.RING_ZONES)
     ap.add_argument('--gain', type=float, default=1.0, help='global fade gain 0..1')
+    ap.add_argument('--sound', type=float, default=0.0,
+                    help='acoustic layer level 0..1 (what the mic drives)')
     ap.add_argument('--native', action='store_true', help='240x240, no upscale')
     ap.add_argument('--no-dither', dest='dither', action='store_false', default=True)
     ap.add_argument('--gif', default=None,
@@ -276,7 +327,8 @@ def main(argv=None):
             packed = render_frame(assets, meta, t, lobes,
                                   upscale=1 if a.native else 2,
                                   gain_num=int(round(np.clip(a.gain, 0, 1) * 256)),
-                                  dither=a.dither, frame=i)
+                                  dither=a.dither, frame=i,
+                                  snd_gain=int(round(np.clip(a.sound, 0, 1) * 256)))
             imgs.append(Image.fromarray(P.rgb565_to_rgb8(packed)))
         imgs[0].save(a.gif, save_all=True, append_images=imgs[1:],
                      duration=int(1000.0 / a.fps), loop=0, optimize=True)
@@ -290,7 +342,8 @@ def main(argv=None):
         packed = render_frame(assets, meta, t, lobes,
                               upscale=1 if a.native else 2,
                               gain_num=int(round(np.clip(a.gain, 0, 1) * 256)),
-                              dither=a.dither, frame=i)
+                              dither=a.dither, frame=i,
+                              snd_gain=int(round(np.clip(a.sound, 0, 1) * 256)))
         img = P.rgb565_to_rgb8(packed)
         name = a.out if a.frames == 1 else f"{os.path.splitext(a.out)[0]}_{i:03d}.png"
         Image.fromarray(img).save(name)

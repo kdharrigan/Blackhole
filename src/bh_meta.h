@@ -5,7 +5,7 @@
 
 // Content hash of every baked asset; printed at boot so a firmware image and
 // its LUTs can never be silently mismatched.
-#define BH_LUT_HASH        "e414cd342eb39e6b"
+#define BH_LUT_HASH        "90a279aa235659bd"
 
 #define BH_RENDER_W        240
 #define BH_RENDER_H        240
@@ -36,6 +36,12 @@
 #define BH_ISCO_PERIOD_MS  3000u
 #define BH_TURB_PHI_SCALE  3.0f
 
+// Acoustic layer.  One u8 phase wrap spans BH_SND_WAVES wavelengths; the
+// wavefronts march inward at BH_SND_PERIOD_MS per wrap.
+#define BH_SND_WAVES       4u
+#define BH_SND_PERIOD_MS   2400u
+#define BH_SND_R_SONIC     6.00f
+
 // Feed amplitudes, Q8.  The baked stamps and the glow cone are normalised to
 // 0..255; these convert that into ramp-index units, so a full-strength stream
 // adds ~73 to an index that typically sits near 120.  Without this the
@@ -51,6 +57,9 @@
 #define BH_TURB_BYTES      65536u
 #define BH_RAMP_BYTES      768u
 #define BH_TRAJ_BYTES      4608u
+#define BH_SND_BYTES       115200u
+#define BH_SND_FRONT_BYTES 256u
+#define BH_SND_RAMP_BYTES  768u
 
 // Keplerian rate per LUT radius index, Q16 u8-phase-steps per millisecond.
 static const uint32_t bh_omega_q[256] = {

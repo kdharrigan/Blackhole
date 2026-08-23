@@ -27,6 +27,9 @@ BLOBS = [
     ('bh_turb.bin',   'turb',   'uint8_t',  None),
     ('bh_ramp.bin',   'ramp',   'uint8_t',  None),
     ('bh_traj.bin',   'traj',   'uint8_t',  None),
+    ('bh_snd.bin',       'snd',       'uint8_t', None),
+    ('bh_snd_front.bin', 'snd_front', 'uint8_t', None),
+    ('bh_snd_ramp.bin',  'snd_ramp',  'uint8_t', None),
     ('bh_screen.bin', 'screen', 'uint16_t', 'BH_FEED_GLOW'),
 ]
 

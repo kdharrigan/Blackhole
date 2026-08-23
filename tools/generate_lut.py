@@ -125,12 +125,19 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
     called out in PLAN_2 sec.5.
     """
     cam = P.Camera()
-    cfg = P.TraceConfig()
+    # Reuse the very same trace for the acoustic slab: the rays are already
+    # being integrated, so the sound field costs no extra geodesics.
+    npl = cam.pos / np.linalg.norm(cam.pos)      # view axis
+    mic = -cam.up                                # screen-down = the mic side
+    cfg = P.TraceConfig(acoustic=dict(npl=npl, down=mic))
 
     ray = np.zeros((h, w, 3 * hit_slots), dtype=np.uint8)
     for sl in range(hit_slots):
         ray[:, :, sl * 3] = R_MISS
     sky = np.zeros((h, w, 3), dtype=np.float64)
+    snd_out = np.zeros(h * w)
+    snd_in = np.zeros(h * w)
+    snd_rho = np.zeros(h * w)
 
     # per-pixel sub-sample counts: extra effort in the photon-ring annulus
     px = (np.arange(w) + 0.5) / w * 2.0 - 1.0
@@ -159,6 +166,9 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
 
         n_sub = s * s
         acc_sky = np.zeros((idx.size, 3))
+        acc_so = np.zeros(idx.size)
+        acc_si = np.zeros(idx.size)
+        acc_sr = np.zeros(idx.size)
         sub_r = np.full((idx.size, n_sub, 2), np.nan)
         sub_phi = np.full((idx.size, n_sub, 2), np.nan)
         sub_x = np.full((idx.size, n_sub, 2), np.nan)
@@ -182,6 +192,10 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
                 sub_x[v, k, slot] = P.g_factor(r, phi, d) * P.temperature_profile(r)
                 sub_dt[v, k, slot] = res['hit_t'][v, slot]
 
+            acc_so += res['snd_out']
+            acc_si += res['snd_in']
+            acc_sr += res['snd_rho'] * (res['snd_out'] + res['snd_in'])
+
             any_disk = np.isfinite(res['hit_r']).any(axis=1)
             sky_valid = res['escaped'] & ~any_disk
             acc_sky += P.render_starfield(res['sky_dir'], sky_valid,
@@ -190,6 +204,10 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
                 print(f"    sub {k + 1}/{n_sub}  {time.time() - t0:.1f}s", flush=True)
 
         acc_sky /= n_sub
+        tot = acc_so + acc_si
+        snd_out[idx] = acc_so / n_sub
+        snd_in[idx] = acc_si / n_sub
+        snd_rho[idx] = np.where(tot > 1e-12, acc_sr / np.maximum(tot, 1e-12), 0.0)
 
         # ---- reduce sub-samples to one record per pixel ------------------
         flat_ray = ray.reshape(-1, 3 * hit_slots)
@@ -237,7 +255,8 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
 
         sky.reshape(-1, 3)[idx] = acc_sky
 
-    return ray, sky, cam
+    return ray, sky, cam, (snd_out.reshape(h, w), snd_in.reshape(h, w),
+                           snd_rho.reshape(h, w))
 
 
 # ==========================================================================
@@ -359,6 +378,62 @@ def bake_trajectories(n_traj=N_TRAJ, verbose=True):
     return out
 
 
+def bake_acoustic(snd_out, snd_in, snd_rho):
+    """Collapse the acoustic slab integral to 2 bytes per pixel.
+
+    byte 0  phase : SND_K*ln(rho-0.95) quantised so one u8 wrap spans
+                    SND_WAVES_PER_CYCLE wavelengths.  Adding a per-frame
+                    constant to this marches the wavefronts inward -- the same
+                    one-add trick the disk's differential rotation uses.
+    byte 1  amp   : bit 7 selects the tint (0 = outer teal, 1 = inner plunging
+                    orange), bits 0..6 the integrated envelope.
+
+    This works because the slab is perpendicular to the view axis: a ray
+    crosses it once, at essentially constant rho, so the oscillating part of
+    the integrand can be factored out and evaluated at runtime.
+    """
+    tot = snd_out + snd_in
+    amp_max = float(tot.max()) if tot.size else 1.0
+    if amp_max <= 0:
+        amp_max = 1.0
+
+    ph = P.snd_phase(np.maximum(snd_rho, 1.0001))
+    ph_q = (np.round(ph / P.SND_WAVES_PER_CYCLE * 256.0).astype(np.int64) & 0xFF)
+    ph_q = np.where(tot > 0, ph_q, 0).astype(np.uint8)
+
+    amp7 = np.clip(np.round(127.0 * tot / amp_max), 0, 127).astype(np.uint8)
+    tint = (snd_in > snd_out).astype(np.uint8) << 7
+    amp_q = (amp7 | tint).astype(np.uint8)
+
+    return np.stack([ph_q, amp_q], axis=-1), amp_max
+
+
+def bake_snd_front(n=256):
+    """Runtime wavefront table: gaussian ridge x packet envelope."""
+    f = P.snd_front_profile(n)
+    return np.clip(np.round(255.0 * f / max(f.max(), 1e-9)), 0, 255).astype(np.uint8)
+
+
+def bake_snd_ramp(amp_max, n=256):
+    """RGB888 additive ramp for the acoustic layer.
+
+    Entries 0..127 are the outer tint, 128..255 the inner (plunging) tint, so
+    the byte the render pass produces indexes this table directly -- tint bit
+    included -- and the blit needs no branch beyond "is it nonzero".
+    """
+    out = np.zeros((n, 3), dtype=np.uint8)
+    for half, tint, gain, clip_at in ((0, P.SND_TINT_OUT, P.SND_GAIN_OUT, 2.2),
+                                      (128, P.SND_TINT_IN, P.SND_GAIN_IN, 2.0)):
+        i = np.arange(128)
+        acc = (i / 127.0) * amp_max
+        v = np.clip(acc * gain, 0.0, clip_at)
+        rgb = np.clip(v[:, None] * np.array(tint)[None, :], 0.0, 1.0) ** P.GAMMA
+        out[half:half + 128] = np.round(rgb * 255.0).astype(np.uint8)
+    out[0] = 0
+    out[128] = 0
+    return out
+
+
 def bake_omega(isco_period_ms):
     """Fixed-point Keplerian angular rate per LUT radius index.
 
@@ -447,6 +522,12 @@ def write_meta(cfg, digest, x_max, fmax, omega, sizes):
 #define BH_ISCO_PERIOD_MS  {cfg.isco_period}u
 #define BH_TURB_PHI_SCALE  {cfg.turb_phi_scale}f
 
+// Acoustic layer.  One u8 phase wrap spans BH_SND_WAVES wavelengths; the
+// wavefronts march inward at BH_SND_PERIOD_MS per wrap.
+#define BH_SND_WAVES       {P.SND_WAVES_PER_CYCLE}u
+#define BH_SND_PERIOD_MS   {cfg.snd_period}u
+#define BH_SND_R_SONIC     {P.SND_R_SONIC:.2f}f
+
 // Feed amplitudes, Q8.  The baked stamps and the glow cone are normalised to
 // 0..255; these convert that into ramp-index units, so a full-strength stream
 // adds ~{feed_q8} to an index that typically sits near 120.  Without this the
@@ -462,6 +543,9 @@ def write_meta(cfg, digest, x_max, fmax, omega, sizes):
 #define BH_TURB_BYTES      {sizes['turb']}u
 #define BH_RAMP_BYTES      {sizes['ramp']}u
 #define BH_TRAJ_BYTES      {sizes['traj']}u
+#define BH_SND_BYTES       {sizes['snd']}u
+#define BH_SND_FRONT_BYTES {sizes['snd_front']}u
+#define BH_SND_RAMP_BYTES  {sizes['snd_ramp']}u
 
 // Keplerian rate per LUT radius index, Q16 u8-phase-steps per millisecond.
 static const uint32_t bh_omega_q[256] = {{
@@ -501,6 +585,9 @@ def main(argv=None):
                          'Slot 2 costs 3 B/px (173 KB at 240x240) for nothing; '
                          'keep it at 1 unless you switch to additive '
                          'compositing for a semi-transparent disk.')
+    ap.add_argument('--snd-period', type=int, default=2400,
+                    help='ms for the acoustic wavefronts to advance one full '
+                         'u8 phase wrap (BH_SND_WAVES wavelengths)')
     ap.add_argument('--quick', action='store_true', help='ss=1, ring-ss=2')
     a = ap.parse_args(argv)
     if a.quick:
@@ -510,31 +597,40 @@ def main(argv=None):
     cfg.w, cfg.h, cfg.isco_period = a.w, a.h, a.isco_period
     cfg.hit_slots = a.hit_slots
     cfg.turb_phi_scale = a.turb_phi_scale
+    cfg.snd_period = a.snd_period
 
     t0 = time.time()
     x_max = shading_x_max()
     print(f"bake {a.w}x{a.h}  ss={a.ss} ring_ss={a.ring_ss}  x_max={x_max:.4f}")
 
-    print("[1/6] rays")
-    ray, sky, cam = bake_rays(a.w, a.h, a.ss, a.ring_ss, x_max, a.star_seed,
-                              hit_slots=a.hit_slots)
+    print("[1/7] rays + acoustic slab")
+    ray, sky, cam, snd = bake_rays(a.w, a.h, a.ss, a.ring_ss, x_max, a.star_seed,
+                                   hit_slots=a.hit_slots)
 
-    print("[2/6] sky -> RGB565")
+    print("[2/7] sky -> RGB565")
     sky565 = P.to_rgb565(np.clip(sky, 0, None) ** P.GAMMA, dither=True)
 
-    print("[3/6] turbulence")
+    print("[3/7] turbulence")
     turb, fmax = bake_turbulence(a.seed, a.turb_phi_scale)
     print(f"      turbulence headroom f_max={fmax:.3f} -> ramp domain "
           f"{x_max * fmax:.4f}  (phi scale {a.turb_phi_scale}x)")
 
-    print("[4/6] ramp")
+    print("[4/7] ramp")
     ramp = build_ramp(x_max * fmax)
 
-    print("[5/6] screen angle/radius")
+    print("[5/7] screen angle/radius")
     screen = bake_screen(a.w, a.h, cam)
 
-    print("[6/6] stream fan stamps")
+    print("[6/7] stream fan stamps")
     traj = bake_trajectories()
+
+    print("[7/7] acoustic wavefronts")
+    snd_lut, snd_amp_max = bake_acoustic(*snd)
+    snd_front = bake_snd_front()
+    snd_ramp = bake_snd_ramp(snd_amp_max)
+    print(f"      envelope max {snd_amp_max:.3f}, "
+          f"{int((snd_lut[:, :, 1] & 0x7F).astype(bool).sum())} lit px, "
+          f"{int((snd_lut[:, :, 1] >> 7).sum())} plunging px")
 
     omega = bake_omega(a.isco_period)
 
@@ -546,11 +642,15 @@ def main(argv=None):
         'turb': write_bin('bh_turb.bin', turb),
         'ramp': write_bin('bh_ramp.bin', ramp),
         'traj': write_bin('bh_traj.bin', traj),
+        'snd': write_bin('bh_snd.bin', snd_lut),
+        'snd_front': write_bin('bh_snd_front.bin', snd_front),
+        'snd_ramp': write_bin('bh_snd_ramp.bin', snd_ramp),
     }
     sizes = {k: len(v) for k, v in blobs.items()}
 
     hsh = hashlib.sha256()
-    for k in ('ray', 'sky', 'screen', 'turb', 'ramp', 'traj'):
+    for k in ('ray', 'sky', 'screen', 'turb', 'ramp', 'traj',
+              'snd', 'snd_front', 'snd_ramp'):
         hsh.update(blobs[k])
     hsh.update(struct.pack('<IIId', a.w, a.h, a.isco_period, x_max))
     digest = hsh.hexdigest()[:16]

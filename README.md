@@ -155,9 +155,51 @@ instead of being doubled into 2×2 blocks.
 | `bh_sky.bin` | 115,200 B | lensed starfield, RGB565 |
 | `bh_screen.bin` | 115,200 B | per-pixel screen (angle, radius) for the bezel glow |
 | `bh_turb.bin` | 65,536 B | 256×256 azimuthal turbulence |
+| `bh_snd.bin` | 115,200 B | acoustic wavefronts (phase, amp+tint) |
 | `bh_traj.bin` | 4,608 B | 24 stream-fan stamps |
 | `bh_ramp.bin` | 768 B | the shading ramp |
-| **total** | **463 KB** | |
+| `bh_snd_ramp.bin` | 768 B | additive acoustic ramp (both tints) |
+| `bh_snd_front.bin` | 256 B | wavefront x packet envelope |
+| **total** | **577 KB** | |
+
+### Sound falling in
+
+The on-board microphone drives a second animated layer: sound is a pressure wave
+riding the infalling gas, drawn as concentric wavefronts converging from the mic
+side of the bezel, their wavelength compressing geometrically inward because the
+flow accelerates, piling up and brightening at the sonic surface (r ≈ 6), then
+reddening and extinguishing at the horizon by the same gravitational redshift
+fade the streams use.
+
+The desktop reference for this integrates emission volumetrically along each
+ray, which is exactly the kind of per-pixel work the LUT architecture exists to
+avoid. It collapses anyway, because of one geometric fact: **the wave slab sits
+perpendicular to the view axis**, so a ray crosses it once, at essentially
+constant radius — measured, ρ at the crossing correlates 0.982 with the ray's
+impact parameter, the 2% being real gravitational bending. So the oscillating
+part of the integrand factors out, and the whole integral bakes down to two
+bytes per pixel:
+
+```c
+phase : SND_K*ln(rho - 0.95), quantised so one u8 wrap spans 4 wavelengths
+amp   : bit 7 = tint (outer teal / inner plunging orange), bits 0..6 = envelope
+```
+
+At runtime, marching the fronts inward is one u8 add — the same trick that turns
+the disk:
+
+```c
+ph = snd_phase[p] + t_phase;          // one add
+v  = (amp * snd_front[ph]) >> 8;      // wavefront x packet envelope
+v  = (v * mic_gain) >> 8;             // what the microphone drives
+```
+
+The mic front-end follows the sensor ring's rules for the same reasons: log
+domain, events on the **derivative** against a slow asymmetric noise floor (a
+fan or a conversation decays into the floor and stops driving the display, but a
+clap still lands), and a refractory period so one clap is one event. A sustained
+level sets a baseline glow; a transient sends a bright packet inward that decays
+over ~0.9 s.
 
 ### The feed
 
@@ -358,6 +400,15 @@ design did not survive contact with the data.
    is milliseconds for a stellar-mass one and days for M87*; any on-screen rate
    is an aesthetic choice, which §5 already concedes for `T_PEAK`.
 
+10. **The ES8311 init sequence is not vendor-verified.**
+    `board_config.h` carries a standard ADC-path init for the part, not one
+    transcribed from the Waveshare demo — the same status the ST7701 table had
+    before your working-build document arrived. `bh_audio_init()` fails soft: if
+    nothing ACKs at 0x18 it logs and reports silence, so the acoustic layer
+    simply stays dark rather than being driven by an uninitialised ADC. Build
+    `-e demo-sound` to exercise the visual from a synthetic clap with no codec
+    at all.
+
 Bugs found and fixed during validation, kept here because they are the kind that
 survive review: the shading ramp was built over `max(g·Tn)` while the index
 encodes `g·Tn·turb`, rendering the whole disk 1.45× too dim; the turbulence
@@ -382,6 +433,7 @@ src/
   bh_blit.{h,cpp}         2x upscale + Bayer dither into PSRAM
   bh_display.{h,cpp}      ST7701 bring-up, esp_lcd RGB panel, colour gate
   bh_touch.{h,cpp}        GT911
+  bh_audio.{h,cpp}        microphone -> acoustic layer level and onsets
   bh_feed.{h,cpp}         stream overlay and bezel glow
   bh_sensor_ring.{h,cpp}  20-zone ring, calibration, reconstruction
   bh_hud.{h,cpp}          FPS / frame time / heap

@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 #include "bh_hud.h"
+#include "bh_audio.h"
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -77,10 +78,17 @@ void bh_hud_report(uint32_t now_ms)
     // soak log can be checked without post-processing.
     const float jitter = p->p50_us ? (float)p->p99_us / (float)p->p50_us : 0.0f;
     Serial.printf("[hud] %5.1f fps  render %4lu us  blit %5lu us  "
-                  "p50 %5lu  p99 %5lu (%.2fx)  heap int %6lu psram %7lu\n",
+                  "p50 %5lu  p99 %5lu (%.2fx)  heap int %6lu psram %7lu",
                   p->fps, (unsigned long)p->render_us, (unsigned long)p->blit_us,
                   (unsigned long)p->p50_us, (unsigned long)p->p99_us, jitter,
                   (unsigned long)p->free_internal, (unsigned long)p->free_psram);
+#if BH_ACOUSTIC
+    const bh_audio_state_t *a = bh_audio_state();
+    if (a->active)
+        Serial.printf("  mic %5.1f dB (floor %5.1f, +%4.1f)%s",
+                      a->db, a->floor_db, a->excess_db, a->onset ? " HIT" : "");
+#endif
+    Serial.println();
 #else
     (void)now_ms;
 #endif

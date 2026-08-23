@@ -29,6 +29,12 @@ typedef struct {
 // resolution during the blit.
 extern uint8_t *bh_index_buf;
 
+// The acoustic layer, one byte per render pixel: bit 7 is the tint (0 = outer
+// teal, 1 = the plunging orange inside r=2), bits 0..6 the intensity.  The byte
+// indexes bh_snd_ramp_data directly, so the blit needs no branch beyond "is it
+// nonzero".  NULL when the acoustic layer is compiled out.
+extern uint8_t *bh_snd_buf;
+
 // Returns false and logs if the embedded blobs disagree with bh_meta.h, or if
 // the internal-SRAM allocation fails.
 bool bh_render_init(void);
@@ -43,6 +49,11 @@ void bh_render_rows(const bh_frame_t *f, int y0, int y1);
 
 // Whole frame, splitting across cores when BH_DUAL_CORE is set.
 void bh_render_frame(const bh_frame_t *f);
+
+// March the acoustic wavefronts to time `t_ms` and scale them by `gain`
+// (0..256, driven by the microphone).  gain == 0 clears the layer and costs
+// almost nothing, so silence is free.
+void bh_render_acoustic(uint32_t t_ms, uint16_t gain);
 
 #ifdef __cplusplus
 }

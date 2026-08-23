@@ -28,8 +28,12 @@ const uint16_t *bh_sky_data    = nullptr;
 const uint8_t  *bh_turb_data   = nullptr;
 const uint8_t  *bh_ramp_data   = nullptr;
 const uint8_t  *bh_traj_data   = nullptr;
+const uint8_t  *bh_snd_data       = nullptr;
+const uint8_t  *bh_snd_front_data = nullptr;
+const uint8_t  *bh_snd_ramp_data  = nullptr;
 uint32_t bh_ray_size = 0, bh_sky_size = 0, bh_turb_size = 0;
 uint32_t bh_ramp_size = 0, bh_traj_size = 0;
+uint32_t bh_snd_size = 0, bh_snd_front_size = 0, bh_snd_ramp_size = 0;
 #if BH_FEED_GLOW
 const uint16_t *bh_screen_data = nullptr;
 uint32_t bh_screen_size = 0;
@@ -66,6 +70,9 @@ int main(int argc, char **argv)
     LOAD(turb, "bh_turb.bin", uint8_t);
     LOAD(ramp, "bh_ramp.bin", uint8_t);
     LOAD(traj, "bh_traj.bin", uint8_t);
+    LOAD(snd, "bh_snd.bin", uint8_t);
+    LOAD(snd_front, "bh_snd_front.bin", uint8_t);
+    LOAD(snd_ramp, "bh_snd_ramp.bin", uint8_t);
 #if BH_FEED_GLOW
     LOAD(screen, "bh_screen.bin", uint16_t);
 #endif
@@ -81,7 +88,7 @@ int main(int argc, char **argv)
 
     // Optional demo lamp, so the feed path is compared too rather than only the
     // static disk.  argv[4] is the bezel angle in degrees, argv[5] the weight.
-    if (argc > 4) {
+    if (argc > 5 && atof(argv[5]) > 0.0) {
         bh_lobe_t lobe;
         lobe.theta = (float)atof(argv[4]) * 3.14159265358979f / 180.0f;
         lobe.weight = (argc > 5) ? (float)atof(argv[5]) : 1.0f;
@@ -91,6 +98,10 @@ int main(int argc, char **argv)
     }
 
     bh_render_rows(&f, 0, BH_RENDER_H);
+
+    // argv[6] is the acoustic level 0..256 (what the microphone drives)
+    const uint16_t snd_gain = (argc > 6) ? (uint16_t)atoi(argv[6]) : 0;
+    bh_render_acoustic(t_ms, snd_gain);
 
     uint16_t *fb = (uint16_t *)malloc((size_t)BH_PANEL_W * BH_PANEL_H * 2);
     bh_blit(fb, 0);

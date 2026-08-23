@@ -11,6 +11,7 @@
 #include "bh_config.h"
 #include "bh_display.h"
 #include "bh_hud.h"
+#include "bh_audio.h"
 #include "bh_sensor_ring.h"
 #include "bh_touch.h"
 #include "screensaver.h"
@@ -24,6 +25,12 @@
 // path can be developed and soaked (PLAN_2 sec.8 Phase 6).
 #ifndef BH_SYNTHETIC_RING
 #define BH_SYNTHETIC_RING 1
+#endif
+
+// Drive the acoustic layer from a synthetic pulse rather than the microphone,
+// to see the wavefronts with no working codec.
+#ifndef BH_SYNTHETIC_AUDIO
+#define BH_SYNTHETIC_AUDIO 0
 #endif
 
 void setup()
@@ -66,6 +73,13 @@ void setup()
 #if BH_SYNTHETIC_RING
     // A lamp at the upper-left bezel, off until something asks for it.
     bh_ring_use_synthetic(300.0f, 22.0f, 0.0f);
+#endif
+
+#if BH_ACOUSTIC
+#if BH_SYNTHETIC_AUDIO
+    bh_audio_use_synthetic(0.05f, true);   // quiet room + a clap every 6 s
+#endif
+    bh_audio_init();                       // failure is non-fatal: no sound
 #endif
 
     if (!screensaver_init()) {

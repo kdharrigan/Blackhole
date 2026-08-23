@@ -64,6 +64,60 @@ STREAM_TINT  = (0.72, 0.84, 1.00)
 PLUNGE_TINT  = (1.00, 0.45, 0.22)
 PLUNGE_EXP   = 1.2               # emission *= (1 - 1/r) ** (PLUNGE_EXP/2)
 
+# --------------------------------------------------------------------------
+# Acoustic field (sound falling in) -- constants from the snd_render.py
+# reference.  Sound is a pressure wave riding the infalling gas: concentric
+# wavefronts in the slab perpendicular to the view axis, wavelength compressing
+# geometrically inward because the flow accelerates, piling up at the sonic
+# surface, then reddening and extinguishing at the horizon.
+# --------------------------------------------------------------------------
+SND_RMAX     = 26.0      # outermost ripple
+SND_K        = 3.2       # fronts per unit ln(rho - 0.95)
+SND_FRONT_SIG = 0.075    # front width, in phase units
+SND_ANGWIN   = 65.0      # angular half-width (deg) around the mic direction
+SND_R_SONIC  = 6.0       # sonic surface: fronts pile up and brighten here
+SND_SLAB_SIG = 0.55      # slab thickness along the view axis
+SND_SLAB_CUT = 1.5       # ... truncated here
+SND_R_TINT   = 2.0       # below this the wave is plunging: switch tint
+SND_TINT_OUT = (0.60, 0.96, 0.84)
+SND_TINT_IN  = (1.00, 0.45, 0.22)
+SND_GAIN_OUT = 0.80
+SND_GAIN_IN  = 1.45
+SND_WAVES_PER_CYCLE = 4  # wavelengths spanned by one u8 phase wrap
+
+
+def snd_envelope(rho):
+    """Everything in the acoustic emission that does NOT depend on phase:
+    amplitude falloff, the sonic-surface pile-up, and the redshift fade."""
+    rho = np.asarray(rho, dtype=np.float64)
+    pile = 1.0 + 1.5 * np.exp(-((rho - SND_R_SONIC) / 0.9) ** 2)
+    amp = (0.30 + 1.15 / (0.5 + 0.30 * rho)) * pile
+    fade = np.sqrt(np.clip(1.0 - 1.0 / np.maximum(rho, 1.0001), 0.0, 1.0)) ** PLUNGE_EXP
+    return amp * fade
+
+
+def snd_phase(rho):
+    """Wavefronts equally spaced in ln(rho - 0.95): the wavelength compresses
+    geometrically inward, which is what an accelerating inflow does to sound."""
+    return SND_K * np.log(np.maximum(np.asarray(rho) - 0.95, 1e-4))
+
+
+def snd_front_profile(n=256, sigma=SND_FRONT_SIG,
+                      waves=SND_WAVES_PER_CYCLE):
+    """The runtime wavefront table: a gaussian ridge per wavelength, modulated
+    by a packet envelope so the result reads as a transient (a clap) rather
+    than a continuous tone.
+
+    One u8 wrap spans `waves` wavelengths and exactly one envelope cycle, so
+    the table is seamless -- an envelope period that did not divide the wrap
+    would put a visible seam in the ripples every cycle.
+    """
+    i = np.arange(n)
+    p = waves * i / float(n)                       # phase units
+    ridge = np.exp(-(((p % 1.0) - 0.5) ** 2) / (2.0 * sigma * sigma))
+    env = 0.5 + 0.5 * np.cos(2.0 * np.pi * p / waves + 1.1) ** 2
+    return ridge * env
+
 
 # ==========================================================================
 # Colour science
@@ -205,7 +259,7 @@ class TraceConfig:
                  dphi_max=0.020, dr_frac=0.045,
                  slab_half=1.8, slab_dz=0.05, slab_r_max=15.0,
                  disk_r_in=DISK_R_IN, disk_r_out=DISK_R_OUT,
-                 max_hits=2):
+                 max_hits=2, acoustic=None):
         self.r_escape = r_escape if r_escape is not None else max(CAM_R * 1.6, 80.0)
         self.max_steps = max_steps
         self.dphi_max = dphi_max
@@ -216,6 +270,8 @@ class TraceConfig:
         self.disk_r_in = disk_r_in
         self.disk_r_out = disk_r_out
         self.max_hits = max_hits
+        # acoustic: None, or dict(npl=<slab normal>, down=<mic direction>)
+        self.acoustic = acoustic
 
 
 def _accel(pos, h2):
@@ -259,6 +315,14 @@ def trace(pos0, dir0, cfg=None, want_time=True):
 
     h_vec = np.cross(pos, vel)
     h2 = np.einsum('...i,...i->...', h_vec, h_vec)
+
+    snd = cfg.acoustic
+    if snd is not None:
+        npl = np.asarray(snd['npl'], dtype=np.float64)
+        mic = np.asarray(snd['down'], dtype=np.float64)
+        snd_w = np.zeros(n)          # integrated envelope, outer tint
+        snd_wi = np.zeros(n)         # ... inner (plunging) tint
+        snd_wr = np.zeros(n)         # envelope-weighted sum of rho
 
     alive = np.ones(n, dtype=bool)
     captured = np.zeros(n, dtype=bool)
@@ -313,6 +377,33 @@ def trace(pos0, dir0, cfg=None, want_time=True):
             seg = np.linalg.norm(p_new - p, axis=-1)
             t_acc[idx] += seg / (1.0 - 1.0 / r_mid)
 
+        # --- acoustic slab -------------------------------------------------
+        # The slab is perpendicular to the view axis, so a ray crosses it once
+        # and rho barely varies across the crossing.  That is what lets the
+        # whole volumetric integral collapse to two bytes per pixel: the
+        # integrated envelope, and the rho it was accumulated at.
+        if snd is not None:
+            mid = 0.5 * (p + p_new)
+            seg = np.linalg.norm(p_new - p, axis=-1)
+            zeta = mid @ npl
+            q = mid - zeta[:, None] * npl[None, :]
+            rho = np.linalg.norm(q, axis=-1)
+            ok = ((np.abs(zeta) < SND_SLAB_CUT) & (rho > 1.001) &
+                  (rho < SND_RMAX))
+            if ok.any():
+                oi = np.nonzero(ok)[0]
+                rr = rho[oi]
+                ca = np.clip((q[oi] @ mic) / np.maximum(rr, 1e-6), -1.0, 1.0)
+                ang = np.degrees(np.arccos(ca))
+                win = np.exp(-(ang / SND_ANGWIN) ** 2)
+                slab = np.exp(-(zeta[oi] ** 2) / (2.0 * SND_SLAB_SIG ** 2))
+                e = snd_envelope(rr) * win * slab * seg[oi]
+                g = idx[oi]
+                inner = rr < SND_R_TINT
+                np.add.at(snd_w, g[~inner], e[~inner])
+                np.add.at(snd_wi, g[inner], e[inner])
+                np.add.at(snd_wr, g, e * rr)
+
         # --- equatorial crossing -------------------------------------------
         z0, z1 = p[:, 2], p_new[:, 2]
         crossed = (z0 * z1 < 0.0)
@@ -359,9 +450,15 @@ def trace(pos0, dir0, cfg=None, want_time=True):
 
     sky_dir = vel / np.maximum(np.linalg.norm(vel, axis=-1, keepdims=True), 1e-12)
 
-    return dict(captured=captured, escaped=escaped, sky_dir=sky_dir,
-                hit_r=hit_r, hit_phi=hit_phi, hit_t=hit_t, hit_dir=hit_dir,
-                n_hits=n_hits)
+    out = dict(captured=captured, escaped=escaped, sky_dir=sky_dir,
+               hit_r=hit_r, hit_phi=hit_phi, hit_t=hit_t, hit_dir=hit_dir,
+               n_hits=n_hits)
+    if snd is not None:
+        tot = snd_w + snd_wi
+        with np.errstate(invalid='ignore', divide='ignore'):
+            rho_mean = np.where(tot > 1e-12, snd_wr / np.maximum(tot, 1e-12), 0.0)
+        out.update(snd_out=snd_w, snd_in=snd_wi, snd_rho=rho_mean)
+    return out
 
 
 # ==========================================================================

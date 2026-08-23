@@ -215,6 +215,39 @@ timings for your board, then set BOARD_CONFIG_VERIFIED 1."
 #define ADS1115_ADDR       0x48
 
 // ---------------------------------------------------------------------------
+// I2S audio.  Mic -> ES8311 ADC -> I2S DIN.
+//
+// The ES8311 register sequence below is the standard ADC-path init for the
+// part, NOT transcribed from the Waveshare demo -- treat it the way you treated
+// the ST7701 table before it was verified.  If the mic reads silence or noise,
+// check this against the vendor demo first.  bh_audio falls back to reporting
+// silence (rather than garbage) if the codec does not ACK at 0x18.
+// ---------------------------------------------------------------------------
+#define I2S_PIN_MCLK   5
+#define I2S_PIN_BCLK  16
+#define I2S_PIN_LRCK   7
+#define I2S_PIN_DOUT   6    // ESP32 -> codec (playback; unused here)
+#define I2S_PIN_DIN   15    // codec -> ESP32 (the microphone)
+
+#define ES8311_ADDR   0x18
+#define ES7210_ADDR   0x40   // some 4B units route mics through an ES7210
+
+#define AUDIO_SAMPLE_RATE 16000
+
+typedef struct { uint8_t reg, val; } codec_reg_t;
+
+static const codec_reg_t ES8311_ADC_INIT[] = {
+    { 0x00, 0x1F }, { 0x01, 0x30 }, { 0x02, 0x00 }, { 0x03, 0x10 },
+    { 0x04, 0x10 }, { 0x05, 0x00 }, { 0x0B, 0x00 }, { 0x0C, 0x00 },
+    { 0x10, 0x1F }, { 0x11, 0x7F }, { 0x00, 0x80 },   // power up, slave mode
+    { 0x0D, 0x01 }, { 0x01, 0x3F }, { 0x14, 0x1A },   // mic single-ended, PGA
+    { 0x12, 0x00 }, { 0x13, 0x10 }, { 0x0E, 0x02 },
+    { 0x0F, 0x44 }, { 0x15, 0x00 }, { 0x1B, 0x0A },
+    { 0x1C, 0x6A }, { 0x17, 0xC0 },                   // ADC volume
+};
+#define ES8311_ADC_INIT_LEN (sizeof(ES8311_ADC_INIT) / sizeof(ES8311_ADC_INIT[0]))
+
+// ---------------------------------------------------------------------------
 // ST7701 initialisation sequence
 // ---------------------------------------------------------------------------
 typedef struct {

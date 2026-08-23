@@ -48,6 +48,9 @@ extern const uint16_t *bh_sky_data;      // BH_RENDER_W*H, RGB565
 extern const uint8_t  *bh_turb_data;     // BH_TURB_N * BH_TURB_N
 extern const uint8_t  *bh_ramp_data;     // BH_RAMP_N * 3, RGB888
 extern const uint8_t  *bh_traj_data;     // BH_N_TRAJ * BH_TRAJ_ROWS * 3
+extern const uint8_t  *bh_snd_data;      // BH_RENDER_W*H*2  (phase, amp|tint)
+extern const uint8_t  *bh_snd_front_data;// 256, wavefront x packet envelope
+extern const uint8_t  *bh_snd_ramp_data; // 256*3, additive acoustic ramp
 #if BH_FEED_GLOW
 extern const uint16_t *bh_screen_data;   // BH_RENDER_W*H, (angle<<8)|radius
 #endif
@@ -58,6 +61,9 @@ extern uint32_t bh_sky_size;
 extern uint32_t bh_turb_size;
 extern uint32_t bh_ramp_size;
 extern uint32_t bh_traj_size;
+extern uint32_t bh_snd_size;
+extern uint32_t bh_snd_front_size;
+extern uint32_t bh_snd_ramp_size;
 #if BH_FEED_GLOW
 extern uint32_t bh_screen_size;
 #endif
