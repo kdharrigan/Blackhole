@@ -7,8 +7,9 @@ This project needs two Python installations that people often confuse:
 | **System Python** | a normal Python 3.10–3.14 on your PATH | the offline tools in `tools/`, **and** the pioarduino platform installer |
 | **PlatformIO's `penv`** | a private virtualenv under `~/.platformio/penv` | running PlatformIO Core itself; you never install into it by hand |
 
-**A missing system Python breaks the firmware build**, not just the offline
-tools — the pioarduino platform installer shells out to it. On Windows the
+**System Python breaks the firmware build**, not just the offline tools — the
+pioarduino platform installer shells out to it, and a missing *or too-new* one
+fails the same way. On Windows the
 failure looks like this, and the second line is the damaging one:
 
 ```
@@ -23,22 +24,53 @@ The installer aborted partway through and left `penv` incomplete, so
 
 ---
 
-## Windows: install Python first
+## Windows: which Python?
 
-`python3` is not a Windows command, and typing it opens a Microsoft Store stub
-that is *not* Python. Check what you actually have:
+Three things conspire to make this confusing:
+
+- **`python3` is not a Windows command.** Typing it opens a Microsoft Store stub
+  that is *not* Python and installs nothing.
+- **`py` always picks the NEWEST installed Python.** Installing 3.12 does not
+  make `py` mean 3.12 — if 3.14 is also present, `py --version` still says 3.14.
+- **PlatformIO builds its `penv` from whatever Python it found**, which may not
+  be the one you meant.
+
+Ask the project what it actually sees:
 
 ```powershell
-py --version
+py run.py doctor
 ```
 
-If that fails, install Python and **reopen the terminal** afterwards:
+If you have no Python at all, install one and **reopen the terminal**:
 
 ```powershell
 winget install -e --id Python.Python.3.12
 ```
 
 (Or python.org — tick **"Add python.exe to PATH"**.)
+
+### Pinning 3.12 for PlatformIO
+
+The repo's own tools run fine on any Python 3.10+ — numpy, scipy and Pillow all
+ship Windows wheels through 3.14. PlatformIO is the fussier one, and pioarduino
+documents 3.10–3.14 with 3.12 being the well-trodden path. If the platform
+installer fails, rebuild `penv` on 3.12 explicitly.
+
+Find 3.12:
+
+```powershell
+py -3.12 -c "import sys; print(sys.executable)"
+```
+
+Then in VS Code: **Settings → search `platformio-ide.customPyPath`** → paste that
+path. Restart VS Code and PlatformIO rebuilds Core against it.
+
+To make the `py` launcher itself prefer 3.12 in your shell:
+
+```powershell
+$env:PY_PYTHON = "3.12"                          # this session
+setx PY_PYTHON 3.12                              # permanently
+```
 
 ---
 

@@ -34,6 +34,8 @@ TASKS = {
                 [[PY, 'test/syntax_check.py']]),
     'preview': ("render a frame from the baked LUTs -> bh_preview_lut.png",
                 [[PY, 'tools/preview.py', '--out', 'bh_preview_lut.png']]),
+    'doctor':  ("report which interpreter and toolchain this project sees",
+                None),        # handled inline
 }
 
 GROUPS = {
@@ -54,7 +56,52 @@ def usage():
     return 0
 
 
+def doctor():
+    """Say exactly which interpreter and tools are in play.
+
+    Windows makes this genuinely confusing: `python3` is not a command, the
+    Microsoft Store stub impersonates it, and the `py` launcher always picks the
+    NEWEST installed Python -- so installing 3.12 does not make `py` mean 3.12.
+    Printing the answer beats guessing at it.
+    """
+    import platform
+    print("=== doctor ===")
+    print("  interpreter : %s" % sys.executable)
+    print("  version     : %s" % sys.version.split()[0])
+    print("  platform    : %s %s" % (platform.system(), platform.machine()))
+
+    ok = True
+    for mod, why in (('numpy', 'the whole offline pipeline'),
+                     ('PIL', 'PNG output'),
+                     ('scipy', 'starfield splat + bloom')):
+        try:
+            m = __import__(mod)
+            print("  %-11s : %s" % (mod, getattr(m, '__version__', 'present')))
+        except ImportError:
+            print("  %-11s : MISSING  (needed for %s)  -> run.py deps" % (mod, why))
+            ok = False
+
+    sys.path.insert(0, os.path.join(ROOT, 'tools'))
+    try:
+        import hostcc
+        cc = hostcc.find()
+        print("  C++ compiler: %s" % (cc if cc else
+              "none -- `compare` and `syntax` will SKIP (see docs/TOOLCHAIN.md)"))
+    except Exception as e:
+        print("  C++ compiler: could not check (%s)" % e)
+
+    if sys.version_info[:2] >= (3, 14):
+        print()
+        print("  NOTE: Python %d.%d is very new. The tools here are fine on it,"
+              % sys.version_info[:2])
+        print("        but PlatformIO's virtualenv is best built on 3.12 --")
+        print("        see docs/TOOLCHAIN.md if the ESP32 build misbehaves.")
+    return 0 if ok else 1
+
+
 def run_task(name):
+    if name == 'doctor':
+        return doctor()
     desc, cmds = TASKS[name]
     print(f"\n=== {name}: {desc} ===", flush=True)
     for cmd in cmds:

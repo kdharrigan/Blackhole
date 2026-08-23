@@ -55,6 +55,7 @@ python3 run.py preview
 **Windows (PowerShell)**
 
 ```powershell
+py run.py doctor        # which interpreter and tools does this project see?
 py run.py deps
 py run.py all-checks
 py run.py preview
