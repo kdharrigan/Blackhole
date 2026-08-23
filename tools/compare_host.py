@@ -29,17 +29,29 @@ def build(cc):
            os.path.join(ROOT, 'test', 'host_render', 'main.cpp'),
            os.path.join(ROOT, 'src', 'bh_render.cpp'),
            os.path.join(ROOT, 'src', 'bh_blit.cpp'),
-           os.path.join(ROOT, 'src', 'bh_feed.cpp')]
+           os.path.join(ROOT, 'src', 'bh_feed.cpp'),
+           os.path.join(ROOT, 'src', 'bh_star.cpp')]
     subprocess.run(cmd, check=True)
 
 
 def main(argv):
     del argv
-    # (t_ms, lamp bezel angle or None)
-    # (t_ms, lamp bezel angle or None, acoustic gain 0..256)
-    cases = [(0.0, None, 0), (1500.0, None, 0), (4321.0, None, 0),
-             (0.0, 45.0, 0), (2000.0, 300.0, 0), (7777.0, 137.0, 0),
-             (600.0, None, 256), (2100.0, None, 140), (5000.0, 45.0, 256)]
+    # (t_ms, lamp bezel angle or None, acoustic gain 0..256,
+    #  star path phase or None, disruption flash 0..255, fade Q8)
+    cases = [(0.0, None, 0, None, 0), (1500.0, None, 0, None, 0),
+             (4321.0, None, 0, None, 0),
+             (0.0, 45.0, 0, None, 0), (2000.0, 300.0, 0, None, 0),
+             (7777.0, 137.0, 0, None, 0),
+             (600.0, None, 256, None, 0), (2100.0, None, 140, None, 0),
+             (5000.0, 45.0, 256, None, 0),
+             # the tidal disruption: one image, two images, the Einstein ring,
+             # and the flash -- each over sky and over the disk.
+             (900.0, None, 0, 0.0, 0), (900.0, None, 0, 0.40, 0),
+             (900.0, None, 0, 0.72, 0), (3000.0, None, 0, 1.0, 0),
+             (3000.0, 45.0, 128, 0.85, 0), (3000.0, None, 0, 1.0, 200),
+             # mid-fade: the star has to dim with the scene, not through it
+             (3000.0, None, 0, 1.0, 0, 96), (900.0, None, 0, 0.40, 0, 160),
+             (3000.0, None, 96, None, 0, 64)]
 
     cc = hostcc.find()
     if cc is None:
@@ -53,19 +65,25 @@ def main(argv):
     W, H = int(meta['BH_PANEL_W']), int(meta['BH_PANEL_H'])
 
     worst = 0
-    for t, lamp, sg in cases:
-        tag = f"{int(t)}_{'none' if lamp is None else int(lamp)}_{sg}"
+    for case in cases:
+        t, lamp, sg, star, flash = case[:5]
+        fade = case[5] if len(case) > 5 else 256
+        tag = (f"{int(t)}_{'none' if lamp is None else int(lamp)}_{sg}"
+               f"_{'n' if star is None else int(star * 100)}_{flash}_{fade}")
         raw = os.path.join(ROOT, 'build_host', f'frame_{tag}.raw')
         cmd = [BIN, str(int(t)), raw, os.path.join(ROOT, 'assets')]
         lobes = []
         cmd += [str(lamp) if lamp is not None else '0',
-                '1.0' if lamp is not None else '0.0', str(sg)]
+                '1.0' if lamp is not None else '0.0', str(sg),
+                str(star if star is not None else -1.0), str(flash),
+                str(fade)]
         if lamp is not None:
             lobes = [F.Lobe(np.radians(lamp), 1.0, 0.95)]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
         got = np.fromfile(raw, np.uint16).reshape(H, W)
         want = V.render_frame(assets, meta, t_ms=t, lobes=lobes, upscale=2,
-                              frame=0, snd_gain=sg)
+                              frame=0, snd_gain=sg, star=star,
+                              star_flash=flash, gain_num=fade)
 
         same = int((got == want).sum())
         pct = 100.0 * same / got.size
@@ -73,7 +91,10 @@ def main(argv):
         # the small thing it is rather than a bare "not equal"
         d = np.abs(P.rgb565_to_rgb8(got).astype(int) -
                    P.rgb565_to_rgb8(want).astype(int))
-        print(f"  t={t:7.0f} lamp={str(lamp):>5} snd={sg:3d} : exact {pct:6.2f}%   "
+        print(f"  t={t:7.0f} lamp={str(lamp):>5} snd={sg:3d} "
+              f"star={'  -' if star is None else f'{star:.2f}'} fl={flash:3d} "
+              f"fade={fade:3d} : "
+              f"exact {pct:6.2f}%   "
               f"max channel delta {d.max():3d}   mean {d.mean():.4f}")
         worst = max(worst, d.max())
 

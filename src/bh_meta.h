@@ -5,7 +5,7 @@
 
 // Content hash of every baked asset; printed at boot so a firmware image and
 // its LUTs can never be silently mismatched.
-#define BH_LUT_HASH        "a9c1ad5c9789d57a"
+#define BH_LUT_HASH        "4ed6d66a0483a439"
 
 #define BH_RENDER_W        240
 #define BH_RENDER_H        240
@@ -60,6 +60,8 @@
 #define BH_SND_BYTES       115200u
 #define BH_SND_FRONT_BYTES 256u
 #define BH_SND_RAMP_BYTES  768u
+#define BH_STAR_BYTES      1536u
+#define BH_STAR_STEPS      192u
 
 // Keplerian rate per LUT radius index, Q16 u8-phase-steps per millisecond.
 static const uint32_t bh_omega_q[256] = {

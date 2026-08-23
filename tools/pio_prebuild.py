@@ -20,13 +20,30 @@ ROOT = env.subst("$PROJECT_DIR")  # noqa: F821
 ASSETS = os.path.join(ROOT, 'assets')
 GEN = os.path.join(ROOT, 'src', 'bh_assets_data.cpp')
 BIN2HEADER = os.path.join(ROOT, 'tools', 'bin2header.py')
-# Kept in step with tools/bin2header.py's BLOBS list -- checked at run time
-# below rather than trusted, because forgetting to add a new asset here is
-# exactly how you get a link error about an undefined symbol whose data is
-# sitting on disk.
-BINS = ['bh_ray.bin', 'bh_sky.bin', 'bh_turb.bin',
-        'bh_ramp.bin', 'bh_traj.bin', 'bh_screen.bin',
-        'bh_snd.bin', 'bh_snd_front.bin', 'bh_snd_ramp.bin']
+
+
+def expected_symbols():
+    """Read the authoritative blob list straight out of bin2header.py.
+
+    Deriving it rather than duplicating it means a new asset cannot be added
+    there and forgotten here -- which is exactly how you get a link error about
+    an undefined symbol whose data is sitting on disk, or worse, a silently
+    stale .cpp because a changed .bin was not in the list of sources.
+    """
+    try:
+        src = open(BIN2HEADER).read()
+    except OSError:
+        return []
+    body = src[src.index('BLOBS = ['):src.index(']', src.index('BLOBS = ['))]
+    return re.findall(r"'([^']+\.bin)',\s*'([^']+)'", body)
+
+
+# The fallback only matters if bin2header.py cannot be read at all, in which
+# case the build is broken for a different reason anyway.
+BINS = [b for b, _ in expected_symbols()] or [
+    'bh_ray.bin', 'bh_sky.bin', 'bh_turb.bin',
+    'bh_ramp.bin', 'bh_traj.bin', 'bh_screen.bin',
+    'bh_snd.bin', 'bh_snd_front.bin', 'bh_snd_ramp.bin', 'bh_star.bin']
 
 
 def check_click_version():
@@ -70,20 +87,6 @@ check_click_version()
 def newest(paths):
     return max((os.path.getmtime(p) for p in paths if os.path.exists(p)),
                default=0.0)
-
-
-def expected_symbols():
-    """Read the authoritative blob list straight out of bin2header.py.
-
-    Deriving it rather than duplicating it means a new asset cannot be added
-    there and forgotten here.
-    """
-    try:
-        src = open(BIN2HEADER).read()
-    except OSError:
-        return []
-    body = src[src.index('BLOBS = ['):src.index(']', src.index('BLOBS = ['))]
-    return re.findall(r"'([^']+\.bin)',\s*'([^']+)'", body)
 
 
 missing = [b for b in BINS if not os.path.exists(os.path.join(ASSETS, b))]

@@ -276,7 +276,10 @@ void bh_render_rows(const bh_frame_t *f, int y0, int y1)
                 int t = ((int)ray[slot * 3 + 2] * (int)tb) >> 8;
                 if (fade != 256) t = (t * fade) >> 8;
                 t += overlay[((r0 >> 2) << 7) | (ph >> 1)];
-                v = t;
+                // The disk is opaque: a hit that dims to zero is black, not a
+                // hole through to the starfield.  Only reachable at low fade,
+                // which is exactly when stars twinkling through the disk shows.
+                v = t ? t : 1;
             }
 #else
             const uint8_t r0 = ray[0];
@@ -286,6 +289,7 @@ void bh_render_rows(const bh_frame_t *f, int y0, int y1)
                 v = ((int)ray[2] * (int)tb) >> 8;
                 if (fade != 256) v = (v * fade) >> 8;
                 v += overlay[((r0 >> 2) << 7) | (ph >> 1)];
+                if (!v) v = 1;          // opaque: see the two-slot note above
             }
 #endif
 

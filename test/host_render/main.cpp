@@ -10,7 +10,7 @@
 // board, so a divergence shows up here instead of on a photograph.
 //
 //   g++ -O2 -I src -o host_render test/host_render/main.cpp
-//              src/bh_render.cpp src/bh_blit.cpp
+//              src/bh_render.cpp src/bh_blit.cpp src/bh_feed.cpp src/bh_star.cpp
 //   ./host_render <t_ms> <out.raw>
 // ---------------------------------------------------------------------------
 
@@ -22,6 +22,7 @@
 #include "bh_blit.h"
 #include "bh_assets.h"
 #include "bh_feed.h"
+#include "bh_star.h"
 
 const uint8_t  *bh_ray_data    = nullptr;
 const uint16_t *bh_sky_data    = nullptr;
@@ -31,6 +32,8 @@ const uint8_t  *bh_traj_data   = nullptr;
 const uint8_t  *bh_snd_data       = nullptr;
 const uint8_t  *bh_snd_front_data = nullptr;
 const uint8_t  *bh_snd_ramp_data  = nullptr;
+const uint8_t  *bh_star_data      = nullptr;
+uint32_t bh_star_size = 0;
 uint32_t bh_ray_size = 0, bh_sky_size = 0, bh_turb_size = 0;
 uint32_t bh_ramp_size = 0, bh_traj_size = 0;
 uint32_t bh_snd_size = 0, bh_snd_front_size = 0, bh_snd_ramp_size = 0;
@@ -73,6 +76,7 @@ int main(int argc, char **argv)
     LOAD(snd, "bh_snd.bin", uint8_t);
     LOAD(snd_front, "bh_snd_front.bin", uint8_t);
     LOAD(snd_ramp, "bh_snd_ramp.bin", uint8_t);
+    LOAD(star, "bh_star.bin", uint8_t);
 #if BH_FEED_GLOW
     LOAD(screen, "bh_screen.bin", uint16_t);
 #endif
@@ -80,9 +84,13 @@ int main(int argc, char **argv)
 
     if (!bh_render_init()) return 1;
 
+    // argv[9] is the screensaver fade, Q8 -- it scales the disk and the star
+    // by the same factor, which is the thing worth checking.
+    const uint16_t fade = (uint16_t)((argc > 9) ? atoi(argv[9]) : 256);
+
     static bh_frame_t f;
     memset(&f, 0, sizeof f);
-    f.fade_q8 = 256;
+    f.fade_q8 = fade;
     bh_feed_init(&f);
     bh_render_phase(&f, t_ms);
 
@@ -102,6 +110,14 @@ int main(int argc, char **argv)
     // argv[6] is the acoustic level 0..256 (what the microphone drives)
     const uint16_t snd_gain = (argc > 6) ? (uint16_t)atoi(argv[6]) : 0;
     bh_render_acoustic(t_ms, snd_gain);
+
+    // argv[7] is the tidal-disruption path phase (0..1, or <0 for none) and
+    // argv[8] the disruption flash 0..255.
+    if (argc > 7) {
+        bh_star_set_phase((float)atof(argv[7]),
+                          (uint8_t)((argc > 8) ? atoi(argv[8]) : 0));
+        bh_star_splat(fade);
+    }
 
     uint16_t *fb = (uint16_t *)malloc((size_t)BH_PANEL_W * BH_PANEL_H * 2);
     bh_blit(fb, 0);

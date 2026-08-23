@@ -110,6 +110,30 @@
 #define BH_TOUCH_DISMISS 1
 #endif
 
+// --- tidal disruption event -------------------------------------------------
+
+#ifndef BH_STAR_EVENT
+#define BH_STAR_EVENT 1
+#endif
+#ifndef BH_STAR_FIRST_MS
+#define BH_STAR_FIRST_MS     20000u   // first one, after the hole has settled
+#endif
+#ifndef BH_STAR_PERIOD_MS
+#define BH_STAR_PERIOD_MS   180000u   // 0 disables repeats
+#endif
+#ifndef BH_STAR_APPROACH_MS
+#define BH_STAR_APPROACH_MS  14000u   // the long fall in, ending at the ring
+#endif
+#ifndef BH_STAR_DISRUPT_MS
+#define BH_STAR_DISRUPT_MS     900u   // the flash
+#endif
+#ifndef BH_STAR_FEED_MS
+#define BH_STAR_FEED_MS       9000u   // debris handed to the stream machinery
+#endif
+#ifndef BH_STAR_RELAX_MS
+#define BH_STAR_RELAX_MS     12000u   // the disk settles
+#endif
+
 // --- sensor ring (PLAN_2 sec.6) ---------------------------------------------
 
 #define RING_ZONES        20

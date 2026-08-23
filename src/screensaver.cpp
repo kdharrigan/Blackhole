@@ -10,6 +10,7 @@
 #include "bh_feed.h"
 #include "bh_audio.h"
 #include "bh_hud.h"
+#include "bh_star.h"
 #include "bh_sensor_ring.h"
 
 #include <Arduino.h>
@@ -53,6 +54,9 @@ bool screensaver_init(void)
     memset(&s_frame, 0, sizeof s_frame);
     s_frame.fade_q8 = 0;
     bh_feed_init(&s_frame);
+#if BH_STAR_EVENT
+    bh_star_init();
+#endif
     bh_hud_reset();
     s_last_activity = millis();
     set_state(SS_ACTIVE_UI, s_last_activity);
@@ -162,7 +166,16 @@ static void draw(uint32_t now)
     bh_render_acoustic(s_anim_ms, snd_gain);
 #endif
 
+#if BH_STAR_EVENT
+    bh_star_tick(now, &s_frame);
+#endif
+
     bh_render_frame(&s_frame);
+#if BH_STAR_EVENT
+    // After the render: the star sits in front of everything but the hole, and
+    // the render pass rewrites the whole index buffer.
+    bh_star_splat(fade);
+#endif
     const uint32_t t1 = micros();
 
     bh_blit(bh_display_back_buffer(), BH_DITHER_ANIMATE ? s_frame_no : 0);

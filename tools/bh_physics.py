@@ -91,6 +91,22 @@ SND_GAIN_OUT = 0.80
 SND_GAIN_IN  = 1.45
 SND_WAVES_PER_CYCLE = 4  # wavelengths spanned by one u8 phase wrap
 
+# --------------------------------------------------------------------------
+# Tidal disruption event: a distant star wanders in and is torn apart.
+#
+# The approach is a lensed point source.  Its images are not modelled with a
+# thin-lens approximation -- they are found by INVERTING the escape map the
+# geodesic trace already produces, so the double image, its separation and the
+# Einstein ring all come out of the same integrator that draws the disk.
+# --------------------------------------------------------------------------
+STAR_BETA0_DEG = 11.0    # starting angular offset from the hole
+STAR_SWEEP_RAD = 2.2     # azimuth swept while falling in
+STAR_STEPS     = 192
+STAR_SEARCH_DEG = 0.32   # angular radius of the source
+STAR_RING_COVERAGE = 0.55  # fraction of azimuth bins filled -> it is a ring,
+                           # not two opposite images
+STAR_TIDAL_DEG = 0.10    # inside this the star is torn apart
+
 
 def snd_envelope(rho):
     """Everything in the acoustic emission that does NOT depend on phase:

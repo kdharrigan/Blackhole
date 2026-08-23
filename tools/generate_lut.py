@@ -146,6 +146,10 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
     b = np.hypot(bx, by)
     annulus = (b > 0.80 * P.B_CRIT) & (b < 1.90 * P.B_CRIT)
 
+    # One extra single-sample trace of the whole grid, purely to build the
+    # escape map the star bake inverts.  Cheap next to the supersampled pass.
+    star_map = None
+
     groups = [(ss, ~annulus), (ring_ss, annulus)]
     px_ang = 2.0 * np.arcsin(cam.half_width / cam.cam_r) / w
     stars = P.make_stars(seed=star_seed)
@@ -180,6 +184,12 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
         for k in range(n_sub):
             t0 = time.time()
             res = _trace_block(cam, base_x + dx[k], base_y + dy[k], cfg)
+            if k == 0:
+                if star_map is None:
+                    star_map = (np.zeros((h * w, 3)), np.zeros(h * w, dtype=bool))
+                sd, ev = star_map
+                sd[idx] = res['sky_dir']
+                ev[idx] = res['escaped'] & ~np.isfinite(res['hit_r']).any(axis=1)
             for slot in range(2):
                 v = np.isfinite(res['hit_r'][:, slot])
                 if not v.any():
@@ -256,7 +266,7 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
         sky.reshape(-1, 3)[idx] = acc_sky
 
     return ray, sky, cam, (snd_out.reshape(h, w), snd_in.reshape(h, w),
-                           snd_rho.reshape(h, w))
+                           snd_rho.reshape(h, w)), star_map
 
 
 # ==========================================================================
@@ -443,6 +453,106 @@ def bake_snd_ramp(amp_max, n=256):
     return out
 
 
+def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
+    """Bake where a distant star APPEARS as it falls toward the hole.
+
+    Rather than approximating the lens, this inverts the escape map: the trace
+    already knows which sky direction every pixel sees, so a KD-tree over those
+    directions answers "which pixels show a source in this direction" exactly.
+    The double image, its separation, the magnification and the Einstein ring
+    all fall out of the same geodesics that draw the disk.
+
+    Every stage is stored as the SAME primitive -- an arc:
+
+        r     radius from frame centre, pixels
+        a     centre angle, 0..255 over a full turn
+        span  half-extent, 0..255 over pi.  0 is a point image.
+        b     brightness
+
+    Two arcs per step, 8 bytes.  That unification matters: a point image, a
+    stretched arc and a full Einstein ring differ only in span, so there is no
+    special case and no threshold deciding between "circle" and "dot" -- which
+    is what made the ring render as drawn geometry rather than as light.
+    """
+    from scipy.spatial import cKDTree
+
+    idx = np.nonzero(escaped)[0]
+    if idx.size == 0:
+        return np.zeros((P.STAR_STEPS, 8), dtype=np.uint8)
+    tree = cKDTree(sky_dir[idx])
+    bh_dir = -cam.pos / np.linalg.norm(cam.pos)
+    reach = np.radians(P.STAR_SEARCH_DEG)
+    cx, cy = w * 0.5, h * 0.5
+
+    out = np.zeros((P.STAR_STEPS, 8), dtype=np.uint8)
+    ref = None
+    for k in range(P.STAR_STEPS):
+        s = k / float(P.STAR_STEPS - 1)
+        beta = np.radians(P.STAR_BETA0_DEG) * (1.0 - s) ** 1.4
+        psi = P.STAR_SWEEP_RAD * s
+        d = (bh_dir * np.cos(beta) +
+             (np.cos(psi) * cam.up + np.sin(psi) * cam.right) * np.sin(beta))
+        d /= np.linalg.norm(d)
+
+        hit = tree.query_ball_point(d, r=reach)
+        if not hit:
+            continue
+        p = idx[np.asarray(hit, dtype=np.int64)]
+        px = (p % w).astype(np.float64)
+        py = (p // w).astype(np.float64)
+        if ref is None:
+            ref = max(len(hit), 1)
+        rr = np.hypot(px - cx, py - cy)
+        ang = np.arctan2(py - cy, px - cx)
+        mag = len(hit) / float(ref)
+
+        # Group by azimuth into contiguous runs.  A run IS an image, whatever
+        # its extent: two short runs are the classic double image, two long
+        # ones are the arcs either side of the Einstein ring, and runs that
+        # meet all the way round are the ring itself.
+        nb = 72
+        which = ((ang + np.pi) / (2 * np.pi) * nb).astype(int) % nb
+        occ = np.zeros(nb, dtype=bool)
+        occ[which] = True
+        if occ.all():
+            runs = [list(range(nb))]
+        else:
+            runs, cur = [], []
+            for bn in range(nb):
+                if occ[bn]:
+                    cur.append(bn)
+                elif cur:
+                    runs.append(cur); cur = []
+            if cur:
+                runs.append(cur)
+            if len(runs) > 1 and runs[0][0] == 0 and runs[-1][-1] == nb - 1:
+                runs[0] = runs[-1] + runs[0]; runs.pop()
+
+        groups = [(r, np.nonzero(np.isin(which, r))[0]) for r in runs]
+        groups = [(r, g) for r, g in groups if g.size]
+        groups.sort(key=lambda t: -t[1].size)
+
+        for gi, (run, g) in enumerate(groups[:2]):
+            frac = g.size / float(len(hit))
+            b = int(np.clip(round(85.0 * np.sqrt(mag * frac)), 0, 255))
+            if b == 0:
+                continue
+            rm = rr[g].mean()
+            am = np.angle(np.exp(1j * ang[g]).sum())
+            half = np.pi * len(run) / float(nb)          # half-extent, radians
+            out[k, gi * 4 + 0] = int(np.clip(round(rm), 0, 255))
+            out[k, gi * 4 + 1] = int(round(am / (2 * np.pi) * 256.0)) & 0xFF
+            out[k, gi * 4 + 2] = int(np.clip(round(half / np.pi * 255.0), 0, 255))
+            out[k, gi * 4 + 3] = b
+
+        if verbose and (k % 48 == 0 or k == P.STAR_STEPS - 1):
+            spans = [round(np.pi * len(r) / nb * 57.3) for r, _ in groups[:2]]
+            print(f"    step {k:3d}/{P.STAR_STEPS} beta={np.degrees(beta):5.2f}deg "
+                  f"images={len(groups)} half-spans={spans} deg mag=x{mag:.1f}",
+                  flush=True)
+    return out
+
+
 def bake_omega(isco_period_ms):
     """Fixed-point Keplerian angular rate per LUT radius index.
 
@@ -555,6 +665,8 @@ def write_meta(cfg, digest, x_max, fmax, omega, sizes):
 #define BH_SND_BYTES       {sizes['snd']}u
 #define BH_SND_FRONT_BYTES {sizes['snd_front']}u
 #define BH_SND_RAMP_BYTES  {sizes['snd_ramp']}u
+#define BH_STAR_BYTES      {sizes['star']}u
+#define BH_STAR_STEPS      {P.STAR_STEPS}u
 
 // Keplerian rate per LUT radius index, Q16 u8-phase-steps per millisecond.
 static const uint32_t bh_omega_q[256] = {{
@@ -634,34 +746,37 @@ def main(argv=None):
     x_max = shading_x_max()
     print(f"bake {a.w}x{a.h}  ss={a.ss} ring_ss={a.ring_ss}  x_max={x_max:.4f}")
 
-    print("[1/7] rays + acoustic slab")
-    ray, sky, cam, snd = bake_rays(a.w, a.h, a.ss, a.ring_ss, x_max, a.star_seed,
-                                   hit_slots=a.hit_slots)
+    print("[1/8] rays + acoustic slab")
+    ray, sky, cam, snd, star_map = bake_rays(a.w, a.h, a.ss, a.ring_ss, x_max,
+                                             a.star_seed, hit_slots=a.hit_slots)
 
-    print("[2/7] sky -> RGB565")
+    print("[2/8] sky -> RGB565")
     sky565 = P.to_rgb565(np.clip(sky, 0, None) ** P.GAMMA, dither=True)
 
-    print("[3/7] turbulence")
+    print("[3/8] turbulence")
     turb, fmax = bake_turbulence(a.seed, a.turb_phi_scale)
     print(f"      turbulence headroom f_max={fmax:.3f} -> ramp domain "
           f"{x_max * fmax:.4f}  (phi scale {a.turb_phi_scale}x)")
 
-    print("[4/7] ramp")
+    print("[4/8] ramp")
     ramp = build_ramp(x_max * fmax)
 
-    print("[5/7] screen angle/radius")
+    print("[5/8] screen angle/radius")
     screen = bake_screen(a.w, a.h, cam)
 
-    print("[6/7] stream fan stamps")
+    print("[6/8] stream fan stamps")
     traj = bake_trajectories(a.n_traj)
 
-    print("[7/7] acoustic wavefronts")
+    print("[7/8] acoustic wavefronts")
     snd_lut, snd_amp_max = bake_acoustic(*snd)
     snd_front = bake_snd_front()
     snd_ramp = bake_snd_ramp(snd_amp_max)
     print(f"      envelope max {snd_amp_max:.3f}, "
           f"{int((snd_lut[:, :, 1] & 0x7F).astype(bool).sum())} lit px, "
           f"{int((snd_lut[:, :, 1] >> 7).sum())} plunging px")
+
+    print("[8/8] tidal disruption path")
+    star = bake_star_path(cam, star_map[0], star_map[1], a.w, a.h)
 
     omega = bake_omega(a.isco_period)
 
@@ -676,12 +791,13 @@ def main(argv=None):
         'snd': write_bin('bh_snd.bin', snd_lut),
         'snd_front': write_bin('bh_snd_front.bin', snd_front),
         'snd_ramp': write_bin('bh_snd_ramp.bin', snd_ramp),
+        'star': write_bin('bh_star.bin', star),
     }
     sizes = {k: len(v) for k, v in blobs.items()}
 
     hsh = hashlib.sha256()
     for k in ('ray', 'sky', 'screen', 'turb', 'ramp', 'traj',
-              'snd', 'snd_front', 'snd_ramp'):
+              'snd', 'snd_front', 'snd_ramp', 'star'):
         hsh.update(blobs[k])
     hsh.update(struct.pack('<IIId', a.w, a.h, a.isco_period, x_max))
     digest = hsh.hexdigest()[:16]

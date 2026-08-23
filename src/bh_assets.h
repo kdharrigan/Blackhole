@@ -39,6 +39,22 @@ typedef struct __attribute__((packed)) {
     uint8_t amp;
 } bh_traj_row_t;
 
+// One step of the tidal-disruption path: where a distant star APPEARS as it
+// falls in.  Baked by inverting the escape map, so the double image, its
+// separation and the Einstein ring come from the same geodesics as the disk.
+// One lensed image, as an arc.  A point image, a stretched arc and a full
+// Einstein ring differ only in `span`, so there is no special case anywhere.
+typedef struct __attribute__((packed)) {
+    uint8_t r;     // radius from frame centre, render-grid pixels
+    uint8_t a;     // centre angle, 0..255 over a full turn
+    uint8_t span;  // half-extent, 0..255 over pi.  small = a point
+    uint8_t b;     // brightness
+} bh_star_img_t;
+
+typedef struct __attribute__((packed)) {
+    bh_star_img_t img[2];
+} bh_star_step_t;
+
 // Pointers rather than arrays: the firmware points them at the embedded
 // .rodata blobs at static-init time, and test/host_render points them at the
 // same assets/*.bin loaded from disk.  That is what lets the host harness
@@ -51,6 +67,7 @@ extern const uint8_t  *bh_traj_data;     // BH_N_TRAJ * BH_TRAJ_ROWS * 3
 extern const uint8_t  *bh_snd_data;      // BH_RENDER_W*H*2  (phase, amp|tint)
 extern const uint8_t  *bh_snd_front_data;// 256, wavefront x packet envelope
 extern const uint8_t  *bh_snd_ramp_data; // 256*3, additive acoustic ramp
+extern const uint8_t  *bh_star_data;     // BH_STAR_STEPS * 8, TDE image path
 #if BH_FEED_GLOW
 extern const uint16_t *bh_screen_data;   // BH_RENDER_W*H, (angle<<8)|radius
 #endif
@@ -64,6 +81,7 @@ extern uint32_t bh_traj_size;
 extern uint32_t bh_snd_size;
 extern uint32_t bh_snd_front_size;
 extern uint32_t bh_snd_ramp_size;
+extern uint32_t bh_star_size;
 #if BH_FEED_GLOW
 extern uint32_t bh_screen_size;
 #endif

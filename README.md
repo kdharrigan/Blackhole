@@ -160,7 +160,8 @@ instead of being doubled into 2×2 blocks.
 | `bh_ramp.bin` | 768 B | the shading ramp |
 | `bh_snd_ramp.bin` | 768 B | additive acoustic ramp (both tints) |
 | `bh_snd_front.bin` | 256 B | wavefront x packet envelope |
-| **total** | **577 KB** | |
+| `bh_star.bin` | 1,536 B | 192 steps of the tidal-disruption path |
+| **total** | **578 KB** | |
 
 ### Sound falling in
 
@@ -220,6 +221,62 @@ fan or a conversation decays into the floor and stops driving the display, but a
 clap still lands), and a refractory period so one clap is one event. A sustained
 level sets a baseline glow; a transient sends a bright packet inward that decays
 over ~0.9 s.
+
+### A star being consumed
+
+Every few minutes a star wanders in from the far field and is torn apart. It
+runs in four acts — approach, disruption, feed, relax — and only the first
+needed anything new.
+
+The lensed images are not drawn. The bake already knows, for every pixel whose
+ray escapes, *which direction on the sky* that ray came from; that is what the
+starfield is looked up with. Inverting it with a KD-tree turns the question
+"where is the black hole's image of a source at this angle?" into a search over
+data the renderer already has. So the star's images come out of the same
+geodesics that draw the disk, and they behave the way the geodesics say:
+
+| offset from the hole | images | radius, px | magnification |
+|---:|---:|---|---:|
+| 11.00° | 1 | 72 | ×1.0 |
+| 7.34° | 1 | 82 | ×2.8 |
+| 4.14° | 2 | 132 and 93 | ×17.8 |
+| 1.54° | 2 | 118 and 103 | ×24.8 |
+| 0.00° | ring | 110 | (saturated) |
+
+(Straight out of the bake log — `generate_lut.py` prints these as it walks the
+path.) The second image appears on its own, straddling the Einstein radius, and
+the pair closes onto the ring at r = 110 px as the source crosses behind the
+hole. None of that is scripted.
+
+Storing it took one primitive. Each of the 192 steps holds two **arcs** —
+radius, centre angle, half-extent, brightness, four bytes each. A point image
+is an arc with a near-zero span; the Einstein ring is an arc with a span of π.
+That unification is the whole trick: with a separate "dot" and "ring" case
+there is a threshold deciding between them, and the ring renders as drawn
+geometry. As one primitive at different magnifications, it renders as light.
+
+The ring comes out broken on the left and right, and that is correct — those
+are the azimuths where the accretion disk crosses in front of it, so those rays
+never reach the sky at all.
+
+Two details are worth noting. The radial profile is far wider than the image:
+an Einstein ring really is thin, because radial magnification stays near unity
+while the tangential one diverges, so the width on screen is the glow, not the
+image — and it has to be wide because the shading ramp is black below index 32,
+which puts a physically-scaled halo entirely in the ramp's dead toe. And the
+splat is fixed point throughout, with its own Q15 sine table: that is what lets
+`compare_host.py` hold the star to the same bit-for-bit standard as the rest of
+the renderer, since float trig cannot be made to agree between xtensa-gcc and
+numpy — dropping ~2600 `sinf`/`cosf` calls from the widest frames is a side
+benefit, not the reason.
+
+After the flash, the debris is handed to the ordinary stream machinery at the
+bezel angle the star arrived from — so it is lensed, beamed and sheared by
+differential rotation with no extra code, and the disk stays brighter for a
+while afterwards.
+
+`-e demo` fires the first event 8 s after boot and repeats; the default build
+waits 20 s and then runs one every three minutes.
 
 ### Ambient light drives the accretion rate
 

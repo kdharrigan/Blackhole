@@ -77,6 +77,8 @@ class Assets:
         self.snd_front = np.fromfile(os.path.join(ASSETS, 'bh_snd_front.bin'), np.uint8)
         self.snd_ramp = np.fromfile(os.path.join(ASSETS, 'bh_snd_ramp.bin'),
                                     np.uint8).reshape(-1, 3)
+        self.star = np.fromfile(os.path.join(ASSETS, 'bh_star.bin'),
+                                np.uint8).reshape(-1, 8)
 
 
 # ==========================================================================
@@ -237,6 +239,80 @@ def _rgb565_to_888(packed):
                      (b << 3) | (b >> 2)], axis=-1).astype(np.int32)
 
 
+_C_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                      'src', 'bh_star.cpp')
+_c_cache = {}
+
+
+def _c_table(name):
+    """Pull a constant table straight out of src/bh_star.cpp.
+
+    Copying the numbers here instead would be one more thing that can silently
+    drift; reading them means the preview cannot disagree with the firmware
+    about what a star looks like even in principle."""
+    if name not in _c_cache:
+        src = open(_C_SRC).read()
+        i = src.index(name + '[')
+        body = src[src.index('{', i) + 1:src.index('}', i)]
+        _c_cache[name] = np.array([int(v) for v in body.replace('\n', ' ').split(',')
+                                   if v.strip()], dtype=np.int32)
+    return _c_cache[name]
+
+
+def splat_star(assets, idx, phase, flash=0, gain_num=256):
+    """Model bh_star_splat(): the tidal-disruption images drawn into the index
+    buffer, additively and saturating, exactly as the firmware does.
+
+    Every operation below is integer, in the same order and the same widths as
+    src/bh_star.cpp, which is what makes the comparison bit-for-bit."""
+    h, w = idx.shape
+    step = assets.star[min(int(phase * (assets.star.shape[0] - 1)),
+                           assets.star.shape[0] - 1)]
+    out = idx.astype(np.int32)
+
+    prof = _c_table('kProfile')
+    ksin = _c_table('kSin')
+    PHALF = (prof.size - 1) // 2
+
+    def sin_q15(ang):
+        a = ang.astype(np.int64) & 0xFFFF
+        i, f = (a >> 8).astype(np.int32), (a & 0xFF).astype(np.int32)
+        return ksin[i] + (((ksin[i + 1] - ksin[i]) * f) >> 8)
+
+    def arc(rad, a8, span8, amp):
+        if amp <= 0 or rad <= 0:
+            return
+        centre = a8 << 8
+        half = (span8 * 257) >> 1
+        n = int(np.clip((rad * half) >> 11, 3, 4096))
+        i = np.arange(n, dtype=np.int64)
+        ang = centre - half + (2 * half * i) // (n - 1)
+        t = ((2 * 32768 * i) // (n - 1)) - 32768
+        u2 = (t * t) >> 15
+        end = 255 - ((255 * ((u2 * u2) >> 15)) >> 15)
+        ca, sa = sin_q15(ang + 16384), sin_q15(ang)
+        for k in range(-PHALF, PHALF + 1):
+            xs = (w // 2 + (((rad + k) * ca + 16384) >> 15)).astype(int)
+            ys = (h // 2 + (((rad + k) * sa + 16384) >> 15)).astype(int)
+            ok = (ys >= 0) & (ys < h) & (xs >= 0) & (xs < w)
+            np.add.at(out, (ys[ok], xs[ok]),
+                      (amp * prof[k + PHALF] * end[ok]) >> 16)
+
+    def amp(b):
+        return (b * gain_num) >> 8
+
+    if gain_num == 0:
+        return idx
+    for i in range(2):
+        arc(int(step[i * 4]), int(step[i * 4 + 1]),
+            int(step[i * 4 + 2]), amp(int(step[i * 4 + 3])))
+    if flash:
+        e = assets.star[-1]
+        arc(int(e[0]), int(e[1]), min(255, int(e[2]) + (255 - flash) // 4),
+            amp(flash))
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0)):
     """2x upscale + ordered Bayer dither into RGB565, mirroring bh_blit.cpp.
 
@@ -277,8 +353,11 @@ def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0)):
 
 
 def render_frame(assets, meta, t_ms=0, lobes=None, upscale=2, gain_num=256,
-                 dither=True, frame=0, snd_gain=0):
+                 dither=True, frame=0, snd_gain=0, star=None, star_flash=0):
     idx = render_indices(assets, meta, t_ms, lobes, gain_num)
+    if star is not None or star_flash:
+        idx = splat_star(assets, idx, star if star is not None else 1.0,
+                         star_flash, gain_num)
     snd = render_acoustic(assets, meta, t_ms, snd_gain) if snd_gain else None
     off = (frame & 3, (frame * 3) & 3)      # animate the dither matrix offset
     return blit(assets, idx, snd, upscale, dither, off)
@@ -295,6 +374,8 @@ def main(argv=None):
     ap.add_argument('--lamp-width', type=float, default=22.0)
     ap.add_argument('--zones', type=int, default=F.RING_ZONES)
     ap.add_argument('--gain', type=float, default=1.0, help='global fade gain 0..1')
+    ap.add_argument('--star', type=float, default=None,
+                    help='tidal disruption path phase 0..1')
     ap.add_argument('--sound', type=float, default=0.0,
                     help='acoustic layer level 0..1 (what the mic drives)')
     ap.add_argument('--native', action='store_true', help='240x240, no upscale')
@@ -343,7 +424,8 @@ def main(argv=None):
                               upscale=1 if a.native else 2,
                               gain_num=int(round(np.clip(a.gain, 0, 1) * 256)),
                               dither=a.dither, frame=i,
-                              snd_gain=int(round(np.clip(a.sound, 0, 1) * 256)))
+                              snd_gain=int(round(np.clip(a.sound, 0, 1) * 256)),
+                              star=a.star)
         img = P.rgb565_to_rgb8(packed)
         name = a.out if a.frames == 1 else f"{os.path.splitext(a.out)[0]}_{i:03d}.png"
         Image.fromarray(img).save(name)
