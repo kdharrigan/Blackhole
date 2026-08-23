@@ -165,18 +165,37 @@ PlatformIO's *official* `espressif32` platform is frozen on Arduino 2.0.x
 instead. On core 2.x you get a dozen "not declared in this scope" errors out of
 `bh_display.cpp`; there is an `#error` there that says so in one line.
 
-### If the 55.x platform installer keeps failing
+### Why the platform is pinned to 54.03.21, not the newest
 
-`platformio.ini` has a commented fallback pinning an older pioarduino release
-that predates the `tool-esp_install` mechanism. Arduino 3.2.1 still satisfies
-PLAN_2's ≥ 3.2.0:
+The 55.x pioarduino releases ship `tool-esp_install`, whose `penv_setup.py`
+pip-installs `uv` into PlatformIO's virtualenv. That step is currently broken for
+a lot of people:
 
-```ini
-platform = https://github.com/pioarduino/platform-espressif32/releases/download/54.03.21/platform-espressif32.zip
+```
+Error: uv installation via pip failed with exit code 106
+Error: Failed to install Python dependencies into penv
 ```
 
-Swap it in, delete `~/.platformio/platforms/*espressif32*` so the old one is not
-reused, and rebuild.
+It is an upstream problem, not a project one — ESPHome users hit the same wall.
+Note it says *into penv* regardless of which Python is running PlatformIO, so
+installing Core into a different interpreter does not dodge it.
+
+54.03.21 predates that mechanism entirely: it uses the older `tl-install`, and
+**no Python file in the platform references `esp_install` or `uv`**, so the
+failing code path does not exist. It delivers Arduino-ESP32 3.2.1 + ESP-IDF
+5.4.2 — exactly the ≥ 3.2.0 PLAN_2 §2 requires, with every `esp_lcd` API the
+renderer needs.
+
+`platformio.ini` carries the 55.x pin commented out. Move to it once that
+installer is fixed; the firmware needs nothing from it.
+
+If you already attempted a 55.x build, clear the partial install first or it
+gets reused:
+
+```powershell
+Remove-Item -Recurse -Force "$env:USERPROFILE\.platformio\platforms\*espressif32*" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$env:USERPROFILE\.platformio\packages\tool-esp_install*" -ErrorAction SilentlyContinue
+```
 
 ---
 
