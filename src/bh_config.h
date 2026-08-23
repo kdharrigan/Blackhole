@@ -130,6 +130,13 @@
 // Full 20-zone sweep period.  The CdS cells are far slower than this.
 #define RING_SWEEP_MS       200u
 
+// Ambient -> accretion rate.  Values are log2(ohms) of the cell resistance:
+// a dark room puts a GL5528 near 30 kOhm through the divider (~15), a lit one
+// near 500 Ohm (~9).  The floor keeps the disk visible in the dark.
+#define BH_AMB_DARK_LOG2    15.0f
+#define BH_AMB_BRIGHT_LOG2   9.0f
+#define BH_ACCRETION_MIN_Q8 115     /* 0.45 */
+
 // Feed overlay decay per frame, Q8.  248/256 gives a ~1.1 s half-life at 30 FPS.
 #define BH_OVERLAY_DECAY_Q8 248
 

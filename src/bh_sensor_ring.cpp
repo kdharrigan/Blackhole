@@ -50,6 +50,19 @@ static uint32_t s_last_sweep_ms = 0;
 static bool  s_synthetic = false;
 static float s_syn_deg = 0.0f, s_syn_width = 22.0f, s_syn_amp = 0.0f;
 
+// Room-light model
+static bool  s_room = false;
+static float s_room_lux = 0.0f, s_room_tilt = 0.0f, s_room_frac = 0.0f;
+
+// Deterministic per-cell sensitivity spread.  A bag of GL5528s runs about 2:1
+// unit to unit, which is exactly why the uniform-illumination calibration of
+// sec.6 is mandatory: without it this spread IS a phantom light source.
+static float cell_gain(int i)
+{
+    const uint32_t h = (uint32_t)(i * 2654435761u) ^ 0x9E3779B9u;
+    return 0.70f + 1.30f * (float)((h >> 8) & 0xFFFF) / 65535.0f;
+}
+
 static inline float zone_angle(int i) { return TWO_PI_F * (float)i / RING_ZONES; }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +115,27 @@ static bool hw_read_zone(float *mv_out, int zone)
 
 // ---------------------------------------------------------------------------
 
+static inline float lux_to_mv(float lux)
+{
+    // GL5528: roughly 1 MOhm dark, ~0.91 V/decade over the 1-300 lx range that
+    // matters.  R1 on top bounds the source impedance; bright means LOW volts.
+    const float r_ldr = 30000.0f / powf(fmaxf(lux, 0.02f), 0.7f);
+    return RING_VBIAS_MV * r_ldr / (RING_R1_OHMS + r_ldr);
+}
+
+static bool room_read(float *mv_out, int ch)
+{
+    const float th = zone_angle(ch);
+    // Uniform overhead plus a weak directional tilt.  A panel lying flat under
+    // a ceiling light sees nearly the same illuminance in every zone -- so this
+    // produces a large AMBIENT signal and almost no direction, which is the
+    // honest answer and is what the display should show.
+    float lux = s_room_lux * (1.0f + s_room_frac * cosf(th - s_room_tilt));
+    lux *= cell_gain(ch);
+    *mv_out = lux_to_mv(lux);
+    return true;
+}
+
 static bool synthetic_read(float *mv_out, int ch)
 {
     // Model the divider directly so the whole processing chain -- including the
@@ -111,8 +145,7 @@ static bool synthetic_read(float *mv_out, int ch)
     const float sig = s_syn_width * (float)DEG_TO_RAD;
     const float lux = 1.0f + s_syn_amp * 300.0f * expf(-0.5f * (d / sig) * (d / sig));
     // GL5528: roughly 1 MOhm dark, ~0.91 V/decade over the 1-300 lx range
-    const float r_ldr = 30000.0f / powf(lux, 0.7f);
-    *mv_out = RING_VBIAS_MV * r_ldr / (RING_R1_OHMS + r_ldr);
+    *mv_out = lux_to_mv(lux);
     return true;
 }
 
@@ -136,8 +169,18 @@ void bh_ring_init(bh_zone_reader_t reader)
     bh_ring_load_calibration();
 }
 
+void bh_ring_use_room_light(float lux, float tilt_deg, float tilt_frac)
+{
+    s_room = true;
+    s_synthetic = true;
+    s_room_lux = lux;
+    s_room_tilt = tilt_deg * (float)DEG_TO_RAD;
+    s_room_frac = tilt_frac;
+}
+
 void bh_ring_use_synthetic(float lamp_deg, float width_deg, float amplitude)
 {
+    s_room = false;
     s_synthetic = true;
     s_syn_deg = lamp_deg;
     s_syn_width = width_deg;
@@ -167,6 +210,14 @@ static void reconstruct(uint32_t now_ms, float frame_mean_luminance)
     }
     mean /= RING_ZONES;
     s_st.ambient = mean;
+
+    // The ambient channel drives the accretion rate (PLAN_2 sec.6).  Brighter
+    // room = lower cell resistance = lower log2(R), so the mapping is inverted.
+    // Floored well above zero: a dark room should bank the fire, not put it out.
+    float a = (BH_AMB_DARK_LOG2 - mean) / (BH_AMB_DARK_LOG2 - BH_AMB_BRIGHT_LOG2);
+    if (a < 0.0f) a = 0.0f;
+    if (a > 1.0f) a = 1.0f;
+    s_st.accretion = a;
 
     // Bright means LOW resistance, so a lit zone is a NEGATIVE deviation; flip
     // the sign so "more light" is a larger weight.
@@ -273,7 +324,8 @@ bool bh_ring_tick(uint32_t now_ms, float frame_mean_luminance)
 {
     float mv;
     bool ok;
-    if (s_synthetic)      ok = synthetic_read(&mv, s_channel);
+    if (s_room)           ok = room_read(&mv, s_channel);
+    else if (s_synthetic) ok = synthetic_read(&mv, s_channel);
     else if (s_reader)    ok = s_reader(&mv, s_channel);
     else                  ok = hw_read_zone(&mv, s_channel);
 
@@ -288,6 +340,13 @@ bool bh_ring_tick(uint32_t now_ms, float frame_mean_luminance)
 }
 
 const bh_ring_state_t *bh_ring_state(void) { return &s_st; }
+
+uint16_t bh_ring_accretion_q8(void)
+{
+    if (!s_st.valid) return 256;
+    const int lo = BH_ACCRETION_MIN_Q8;
+    return (uint16_t)(lo + (int)((256 - lo) * s_st.accretion));
+}
 
 // ---------------------------------------------------------------------------
 // Calibration, persisted in NVS
@@ -339,7 +398,8 @@ bool bh_ring_calibrate_uniform(void)
     for (int s = 0; s < 32; s++) {
         for (int i = 0; i < RING_ZONES; i++) {
             float mv;
-            if (s_synthetic) synthetic_read(&mv, i);
+            if (s_room) room_read(&mv, i);
+            else if (s_synthetic) synthetic_read(&mv, i);
             else if (s_reader) s_reader(&mv, i);
             else if (!hw_read_zone(&mv, i)) return false;
             if (mv < 1.0f) mv = 1.0f;
@@ -373,7 +433,8 @@ bool bh_ring_calibrate_selffeed(void)
         for (int s = 0; s < 8; s++) {
             for (int i = 0; i < RING_ZONES; i++) {
                 float mv;
-                if (s_synthetic) synthetic_read(&mv, i);
+                if (s_room) room_read(&mv, i);
+            else if (s_synthetic) synthetic_read(&mv, i);
                 else if (s_reader) s_reader(&mv, i);
                 else if (!hw_read_zone(&mv, i)) return false;
                 if (mv < 1.0f) mv = 1.0f;

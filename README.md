@@ -221,6 +221,44 @@ clap still lands), and a refractory period so one clap is one event. A sustained
 level sets a baseline glow; a transient sends a bright packet inward that decays
 over ~0.9 s.
 
+### Ambient light drives the accretion rate
+
+The ring's mean channel — what §6 calls ambient — sets how brightly the hole
+burns. It multiplies into the same software gain the screensaver fade already
+uses, so it costs nothing per pixel. A dark room banks the fire to 45%; a lit
+one runs it at full. Turning the room lights on visibly stokes it.
+
+`-e demo-light` simulates the panel lying flat under room lighting with no ring
+fitted: near-uniform overhead illuminance, a weak tilt toward one fixture, and
+the 2:1 unit spread real GL5528s have. Simulated across light levels:
+
+| room | ambient (log2 Ω) | accretion | lobes reported |
+|---|---:|---:|---|
+| dark, 1 lx | 14.65 | 0.06 | — |
+| dim, 50 lx | 10.70 | 0.72 | — |
+| normal, 150 lx | 9.59 | 0.90 | one, at the tilt |
+| bright, 500 lx | 8.38 | 1.00 | one, at the tilt |
+
+Two things fall out of that model, and both are the design working:
+
+**Uniform light is a large ambient signal with almost no direction.** A flat
+panel under a ceiling fixture makes the disk bright and throws barely any
+stream, because there is no direction to throw it from. That is the honest
+reading, not a failure.
+
+**Uncalibrated, the ring invents a direction.** With the offsets missing, the
+same simulation reports three lobes at 231°, 133° and 318° — *identical at every
+light level*, because the cell spread is multiplicative and the deviation is
+scale-invariant in log space. The reported direction is pure sensor variation.
+Apply the uniform-illumination calibration and it collapses to one lobe at
+exactly the tilt. This is why §6 calls that calibration mandatory, and it is
+worth seeing before trusting any zone reading.
+
+**A steady light stops feeding.** Events trigger on the derivative against a
+~2 minute baseline, so switching the lights on throws a stream for a few
+seconds and then the baseline absorbs it. The disk stays bright; the stream
+stops. A lamp left on is not an infinite stream.
+
 ### The feed
 
 Twenty CdS cells at 18° pitch. The overlap between neighbours is the mechanism,

@@ -125,7 +125,10 @@ static void draw(uint32_t now)
     if (s_last_frame_ms) s_anim_ms += (now - s_last_frame_ms);
     s_last_frame_ms = now;
 
-    s_frame.fade_q8 = fade_gain(now);
+    // The screensaver fade and the ambient-driven accretion rate multiply into
+    // the one software gain the renderer already applies, so lighting the room
+    // brighter costs nothing per pixel -- it just moves an existing multiply.
+    s_frame.fade_q8 = (uint16_t)((fade_gain(now) * bh_ring_accretion_q8()) >> 8);
     bh_render_phase(&s_frame, s_anim_ms);
 
     // Sensor ring: one channel at a time, rate-limited so a full sweep takes

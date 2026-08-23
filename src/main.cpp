@@ -27,6 +27,22 @@
 #define BH_SYNTHETIC_RING 1
 #endif
 
+// Strength of the synthetic lamp, in percent.  0 = no lobe.
+#ifndef BH_SYNTHETIC_LAMP_AMP
+#define BH_SYNTHETIC_LAMP_AMP 0
+#endif
+
+// Simulate the panel flat under room lights instead of a single lamp.
+#ifndef BH_ROOM_LIGHT
+#define BH_ROOM_LIGHT 0
+#endif
+#ifndef BH_ROOM_LUX
+#define BH_ROOM_LUX 150
+#endif
+#ifndef BH_ROOM_TILT_DEG
+#define BH_ROOM_TILT_DEG 225
+#endif
+
 // Drive the acoustic layer from a synthetic pulse rather than the microphone,
 // to see the wavefronts with no working codec.
 #ifndef BH_SYNTHETIC_AUDIO
@@ -72,9 +88,14 @@ void setup()
     bh_touch_init();
 
     bh_ring_init(nullptr);
-#if BH_SYNTHETIC_RING
-    // A lamp at the upper-left bezel, off until something asks for it.
-    bh_ring_use_synthetic(300.0f, 22.0f, 0.0f);
+#if BH_ROOM_LIGHT
+    // The panel lying flat under room lighting: near-uniform overhead, a weak
+    // tilt toward one fixture, and the real 2:1 cell spread.
+    bh_ring_use_room_light((float)BH_ROOM_LUX, (float)BH_ROOM_TILT_DEG, 0.18f);
+#elif BH_SYNTHETIC_RING
+    // A lamp at the given bezel angle.  Amplitude 0 means no lobe at all --
+    // which is why the light feed was never visible before BH_ROOM_LIGHT.
+    bh_ring_use_synthetic(300.0f, 22.0f, (float)BH_SYNTHETIC_LAMP_AMP / 100.0f);
 #endif
 
 #if BH_ACOUSTIC

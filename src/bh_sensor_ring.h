@@ -14,6 +14,8 @@ typedef struct {
     float centroid_deg;        // strongest lobe direction
     float conc;                // angular concentration of the strongest lobe
     float flux;                // total excess
+    float accretion;           // 0..1 from the ambient channel: how brightly
+                               // the room is feeding the hole
     int   n_lobes;
     bh_lobe_t lobe[RING_MAX_LOBES];
     bool  valid;
@@ -27,6 +29,18 @@ typedef bool (*bh_zone_reader_t)(float *mv_out, int zone);
 
 void bh_ring_init(bh_zone_reader_t reader);
 void bh_ring_use_synthetic(float lamp_deg, float width_deg, float amplitude);
+
+// Model the panel lying flat under room lighting: a strong near-uniform
+// overhead component, a weak directional tilt (real rooms have a dominant
+// fixture), and the 2:1 unit-to-unit spread a bag of GL5528s actually has.
+//   lux        overhead illuminance
+//   tilt_deg   bezel direction of the brighter side
+//   tilt_frac  how much brighter, 0..1
+void bh_ring_use_room_light(float lux, float tilt_deg, float tilt_frac);
+
+// 0..256 gain the renderer applies to the disk: the ambient channel driving
+// the accretion rate, as PLAN_2 sec.6 specifies.
+uint16_t bh_ring_accretion_q8(void);
 
 // Non-blocking; performs at most one channel conversion per call.  Returns true
 // on the call that completes a full sweep.

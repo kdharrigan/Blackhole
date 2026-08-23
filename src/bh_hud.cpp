@@ -8,6 +8,7 @@
 
 #include "bh_hud.h"
 #include "bh_audio.h"
+#include "bh_sensor_ring.h"
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -91,6 +92,12 @@ void bh_hud_report(uint32_t now_ms)
     else
         Serial.print("  mic INACTIVE (no codec -- see the I2C scan at boot)");
 #endif
+    {
+        const bh_ring_state_t *r = bh_ring_state();
+        if (r->valid)
+            Serial.printf("  ring amb %5.2f acc %3u lobes %d",
+                          r->ambient, (unsigned)bh_ring_accretion_q8(), r->n_lobes);
+    }
     Serial.println();
 #else
     (void)now_ms;
