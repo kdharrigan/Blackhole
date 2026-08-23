@@ -56,6 +56,13 @@
 #define BH_FADE_OUT_MS    400u
 #endif
 
+// Touch dismisses the screensaver (acceptance criterion 10).  Set to 0 to let
+// it run uninterrupted -- useful while watching the simulation, since every
+// stray touch otherwise fades it out and restarts the idle countdown.
+#ifndef BH_TOUCH_DISMISS
+#define BH_TOUCH_DISMISS 1
+#endif
+
 // --- sensor ring (PLAN_2 sec.6) ---------------------------------------------
 
 #define RING_ZONES        20

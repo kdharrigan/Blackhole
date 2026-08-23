@@ -83,7 +83,13 @@ void loop()
     if (bh_touch_pressed()) {
         // Light is never an activity signal; touch is the only thing that
         // dismisses the screensaver (PLAN_2 sec.6).
+#if BH_TOUCH_DISMISS
         screensaver_notify_activity();
+#else
+        // Dismissal disabled for this build: swallow the touch so it neither
+        // interrupts the simulation nor leaks to the UI.
+        bh_touch_flush();
+#endif
     }
 
     screensaver_tick(now);
