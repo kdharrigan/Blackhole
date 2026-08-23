@@ -13,6 +13,7 @@
 #include "bh_config.h"
 
 #include <Arduino.h>
+#include <string.h>
 
 // One clear error instead of a dozen confusing ones.  Arduino-ESP32 2.x sits on
 // ESP-IDF 4.4, whose esp_lcd has no num_fbs, no vsync callback registration and
@@ -219,6 +220,14 @@ bool bh_display_init(void)
     if (esp_lcd_rgb_panel_get_frame_buffer(s_panel, 1, (void **)&s_fb[0]) != ESP_OK)
         return false;
 #endif
+
+    // PSRAM comes up holding whatever was in it, and the panel scans it out
+    // immediately and forever -- so without this the screen shows noise from
+    // the moment it lights until something draws, which reads exactly like a
+    // broken bring-up.
+    for (int i = 0; i < LCD_NUM_FB; i++) {
+        if (s_fb[i]) memset(s_fb[i], 0, (size_t)LCD_H_RES * LCD_V_RES * 2);
+    }
 
     Serial.printf("bh_display: %dx%d @ %d Hz pclk, %d framebuffer(s) in PSRAM\n",
                   LCD_H_RES, LCD_V_RES, LCD_PCLK_HZ, LCD_NUM_FB);

@@ -44,9 +44,17 @@
 
 // --- idle manager (PLAN_2 sec.5 Phase 5) ------------------------------------
 
+// Overridable from build_flags -- a 60 s wait is right in service but tedious
+// while bringing the thing up, so e.g. -DBH_IDLE_MS=5000 during testing.
+#ifndef BH_IDLE_MS
 #define BH_IDLE_MS      60000u    // inactivity before the screensaver arms
+#endif
+#ifndef BH_FADE_IN_MS
 #define BH_FADE_IN_MS    1500u
+#endif
+#ifndef BH_FADE_OUT_MS
 #define BH_FADE_OUT_MS    400u
+#endif
 
 // --- sensor ring (PLAN_2 sec.6) ---------------------------------------------
 
