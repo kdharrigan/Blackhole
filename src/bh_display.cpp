@@ -11,6 +11,7 @@
 #include "bh_display.h"
 #include "board_config.h"
 #include "bh_config.h"
+#include "bh_render.h"
 
 #include <Arduino.h>
 #include <string.h>
@@ -167,8 +168,7 @@ bool bh_display_init(void)
     cfg.data_width = 16;
     cfg.bits_per_pixel = 16;
     cfg.num_fbs = LCD_NUM_FB;
-    // Bounce-buffer mode is a Phase-6 experiment (PLAN_2 sec.3); start without.
-    cfg.bounce_buffer_size_px = 0;
+    cfg.bounce_buffer_size_px = (size_t)BH_BOUNCE_LINES * LCD_H_RES;
     // psram_trans_align / sram_trans_align were folded into dma_burst_size
     // (same union slot) and deprecated in IDF 5.3.
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
@@ -200,9 +200,21 @@ bool bh_display_init(void)
 
     cfg.flags.fb_in_psram = 1;
 
+    bool bounced = cfg.bounce_buffer_size_px != 0;
     if (esp_lcd_new_rgb_panel(&cfg, &s_panel) != ESP_OK) {
-        Serial.println("bh_display: esp_lcd_new_rgb_panel failed");
-        return false;
+        if (bounced) {
+            // Bounce mode needs contiguous internal SRAM and is not supported
+            // in every configuration; falling back is better than not booting.
+            Serial.println("bh_display: bounce buffers unavailable, "
+                           "falling back to direct PSRAM scan-out");
+            cfg.bounce_buffer_size_px = 0;
+            bounced = false;
+            s_panel = nullptr;
+        }
+        if (!bounced && esp_lcd_new_rgb_panel(&cfg, &s_panel) != ESP_OK) {
+            Serial.println("bh_display: esp_lcd_new_rgb_panel failed");
+            return false;
+        }
     }
 
     esp_lcd_rgb_panel_event_callbacks_t cbs = {};
@@ -229,8 +241,10 @@ bool bh_display_init(void)
         if (s_fb[i]) memset(s_fb[i], 0, (size_t)LCD_H_RES * LCD_V_RES * 2);
     }
 
-    Serial.printf("bh_display: %dx%d @ %d Hz pclk, %d framebuffer(s) in PSRAM\n",
-                  LCD_H_RES, LCD_V_RES, LCD_PCLK_HZ, LCD_NUM_FB);
+    Serial.printf("bh_display: %dx%d @ %d Hz pclk (%.1f Hz refresh), "
+                  "%d fb in PSRAM, bounce %d lines\n",
+                  LCD_H_RES, LCD_V_RES, LCD_PCLK_HZ, 1e6f / BH_REFRESH_US,
+                  LCD_NUM_FB, bounced ? BH_BOUNCE_LINES : 0);
     return true;
 }
 

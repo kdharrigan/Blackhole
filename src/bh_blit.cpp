@@ -30,19 +30,6 @@ static const uint8_t kBayer[16] = {
 extern uint8_t *bh_index_buf;
 extern uint8_t *bh_snd_buf;
 
-// Destination pixels are produced in horizontal pairs, so emit them as one
-// 32-bit store instead of two 16-bit ones.  PSRAM writes go over a bus where
-// the transaction count matters more than the byte count, and the framebuffer
-// row start is 480*2 = 960 bytes, a multiple of 4, so the pair is always
-// aligned.
-static_assert((BH_PANEL_W & 1) == 0, "panel width must be even for paired stores");
-
-static inline void put_pair(uint16_t *&out, uint16_t a, uint16_t b)
-{
-    *(uint32_t *)out = ((uint32_t)b << 16) | (uint32_t)a;
-    out += 2;
-}
-
 #if BH_ACOUSTIC
 // Shift-replicate expansion of the baked RGB565 sky.  The sound field is mostly
 // OUTSIDE the disk, so it has to composite over the sky as well -- which means
@@ -92,7 +79,6 @@ void bh_blit(uint16_t *dst, uint32_t frame)
                     }
                     const uint8_t *sp = bh_snd_ramp_data + (size_t)sv * 3;
                     r += sp[0]; g += sp[1]; b += sp[2];
-                    uint16_t px[2];
                     for (int dx = 0; dx < 2; dx++) {
 #if BH_DITHER
                         const int t = (int)brow[((sx * 2 + dx) + ox) & 3];
@@ -103,10 +89,9 @@ void bh_blit(uint16_t *dst, uint32_t frame)
                         if (rr < 0) rr = 0; else if (rr > 255) rr = 255;
                         if (gg < 0) gg = 0; else if (gg > 255) gg = 255;
                         if (bb < 0) bb = 0; else if (bb > 255) bb = 255;
-                        px[dx] = (uint16_t)(((rr & 0xF8) << 8) |
+                        *out++ = (uint16_t)(((rr & 0xF8) << 8) |
                                             ((gg & 0xFC) << 3) | (bb >> 3));
                     }
-                    put_pair(out, px[0], px[1]);
                     continue;
                 }
 #endif
@@ -114,13 +99,13 @@ void bh_blit(uint16_t *dst, uint32_t frame)
                     // Sky: already baked as RGB565, and stars are point
                     // features, so there is nothing to dither.
                     const uint16_t c = sky[sx];
-                    put_pair(out, c, c);
+                    *out++ = c;
+                    *out++ = c;
                     continue;
                 }
                 const uint8_t *rgb = bh_ramp_data + (size_t)i * 3;
                 const int r = rgb[0], g = rgb[1], b = rgb[2];
 #if BH_DITHER
-                uint16_t px[2];
                 for (int dx = 0; dx < 2; dx++) {
                     const int t = (int)brow[((sx * 2 + dx) + ox) & 3];   // 0..15
                     // The pack below TRUNCATES (& 0xF8), so the dither offset
@@ -135,14 +120,15 @@ void bh_blit(uint16_t *dst, uint32_t frame)
                     if (rr < 0) rr = 0; else if (rr > 255) rr = 255;
                     if (gg < 0) gg = 0; else if (gg > 255) gg = 255;
                     if (bb < 0) bb = 0; else if (bb > 255) bb = 255;
-                    px[dx] = (uint16_t)(((rr & 0xF8) << 8) |
-                                        ((gg & 0xFC) << 3) | (bb >> 3));
+                    *out++ = (uint16_t)(((rr & 0xF8) << 8) |
+                                        ((gg & 0xFC) << 3) |
+                                        (bb >> 3));
                 }
-                put_pair(out, px[0], px[1]);
 #else
                 const uint16_t c = (uint16_t)(((r & 0xF8) << 8) |
                                               ((g & 0xFC) << 3) | (b >> 3));
-                put_pair(out, c, c);
+                *out++ = c;
+                *out++ = c;
 #endif
             }
         }

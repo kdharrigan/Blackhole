@@ -48,6 +48,22 @@
 // erase the starfield behind it.
 #define BH_GLOW_MIN_INDEX 8
 
+// Bounce-buffer lines.  The LCD peripheral normally DMAs the framebuffer
+// straight out of PSRAM; when the blit is hammering the same bus, the DMA
+// underruns and the image slides sideways AND STAYS THERE -- the permanent
+// horizontal shift of PLAN_2 sec.3 rule 3 and sec.10.  In bounce mode the DMA
+// instead reads small internal-SRAM buffers that the driver refills from PSRAM
+// in efficient bursts, which decouples scan-out from blit contention.
+//
+// PLAN_2 sec.3 calls this "a Phase-6 experiment only".  The experiment is now
+// warranted: the symptom it addresses is on the panel.
+//
+// Costs 2 x LCD_H_RES x lines x 2 B of internal SRAM (10 lines = 19.2 KB).
+// Set to 0 to go back to direct PSRAM scan-out.
+#ifndef BH_BOUNCE_LINES
+#define BH_BOUNCE_LINES 10
+#endif
+
 // Copy the small, randomly-addressed LUTs from flash into internal SRAM at
 // boot (~66 KB).  Measured on hardware this is worth several milliseconds a
 // frame: see the note in bh_render.cpp.  Set to 0 to keep everything in flash

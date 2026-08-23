@@ -88,7 +88,12 @@ timings for your board, then set BOARD_CONFIG_VERIFIED 1."
 // If the image tears or sits shifted, the official BSP alternative is
 //   hfp=20 hpw=10 hbp=10 / vfp=10 vpw=10 vbp=10, pclk 16 MHz.
 // ---------------------------------------------------------------------------
+// Overridable from build_flags: dropping the pixel clock hands PSRAM
+// bandwidth back to the renderer, at the cost of refresh rate.  9 MHz gives
+// 31.7 Hz and frees ~6 MB/s.
+#ifndef LCD_PCLK_HZ
 #define LCD_PCLK_HZ        (12 * 1000 * 1000)
+#endif
 #define LCD_HSYNC_FRONT     10
 #define LCD_HSYNC_BACK      50
 #define LCD_HSYNC_PULSE      8

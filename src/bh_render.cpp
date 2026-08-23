@@ -352,9 +352,11 @@ bool ensure_worker()
     // Pin to core 0; loop() runs on core 1 under the Arduino core.
     if (xTaskCreatePinnedToCore(worker_task, "bh_render", 4096, nullptr,
                                 configMAX_PRIORITIES - 3, &s_worker, 0) != pdPASS) {
+        Serial.println("bh_render: worker task failed -- rendering single-core");
         s_worker = nullptr;
         return false;
     }
+    Serial.println("bh_render: dual-core split active (core 0 + core 1)");
     return true;
 }
 
