@@ -13,6 +13,8 @@
 #include "bh_sensor_ring.h"
 
 #include <Arduino.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <string.h>
 
 #if BH_SUSPEND_RADIO
@@ -32,6 +34,12 @@ static bh_frame_t s_frame;
 // Mean ramp index of the last frame, normalised.  Feeds the sensor ring's
 // self-glow compensation: how brightly the panel is lighting its own cells.
 static float s_mean_lum = 0.0f;
+
+#if BH_FRAME_PACE
+static uint32_t s_pace_n = 1;          // refreshes per frame, held steady
+static uint32_t s_pace_work_us = 0;    // smoothed render+blit time
+static uint32_t s_last_swap_vsync = 0;
+#endif
 
 static void set_state(screensaver_state_t st, uint32_t now)
 {
@@ -120,9 +128,15 @@ static void draw(uint32_t now)
     s_frame.fade_q8 = fade_gain(now);
     bh_render_phase(&s_frame, s_anim_ms);
 
-    // Sensor ring: one channel per frame, so a full sweep costs ~200 ms and
-    // never blocks a frame.
-    bh_ring_tick(now, s_mean_lum);
+    // Sensor ring: one channel at a time, rate-limited so a full sweep takes
+    // RING_SWEEP_MS regardless of frame rate.  Each tick is an I2C transaction
+    // sitting in the middle of the frame path, so doing it every frame both
+    // oversamples cells that respond in tenths of a second and adds jitter.
+    static uint32_t s_last_ring_ms = 0;
+    if (now - s_last_ring_ms >= (RING_SWEEP_MS / RING_ZONES)) {
+        s_last_ring_ms = now;
+        bh_ring_tick(now, s_mean_lum);
+    }
     const bh_ring_state_t *ring = bh_ring_state();
 
     bh_feed_decay(&s_frame);
@@ -146,6 +160,34 @@ static void draw(uint32_t now)
     const uint32_t t1 = micros();
 
     bh_blit(bh_display_back_buffer(), BH_DITHER_ANIMATE ? s_frame_no : 0);
+
+#if BH_FRAME_PACE
+    // Choose a whole number of refreshes per frame and hold it.  Without this
+    // a frame whose work sits near a refresh boundary lands in one refresh
+    // sometimes and two others, and the rate beats audibly between 42 and 21
+    // fps -- much worse to look at than a steady 21.
+    {
+        const uint32_t work = (uint32_t)(micros() - t0);
+        // Smooth so one slow frame does not change the cadence.
+        s_pace_work_us = s_pace_work_us ? (s_pace_work_us * 7 + work) / 8 : work;
+
+        // Hysteresis: step up early, step down late, so it cannot oscillate.
+        if (s_pace_work_us > (s_pace_n * BH_REFRESH_US * 90) / 100) s_pace_n++;
+        else if (s_pace_n > 1 &&
+                 s_pace_work_us < ((s_pace_n - 1) * BH_REFRESH_US * 75) / 100)
+            s_pace_n--;
+        if (s_pace_n > 4) s_pace_n = 4;
+
+        // Wait for our slot.  vsync is an ISR counter, so this is just a spin
+        // on a volatile; yield so the idle task still gets serviced.
+        const uint32_t target = s_last_swap_vsync + s_pace_n;
+        uint32_t guard = 0;
+        while ((int32_t)(bh_display_vsync_count() - target) < 0 && ++guard < 100000)
+            taskYIELD();
+        s_last_swap_vsync = bh_display_vsync_count();
+    }
+#endif
+
     bh_display_swap();
     const uint32_t t2 = micros();
 

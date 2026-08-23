@@ -48,6 +48,23 @@
 // erase the starfield behind it.
 #define BH_GLOW_MIN_INDEX 8
 
+// Adaptive frame pacing.  The panel swaps buffers on VSYNC, so a frame whose
+// work lands just over one refresh period slips to the next one and the frame
+// rate beats between two values -- which looks far worse than simply running
+// at the lower one.  With this on, the renderer picks a whole number of
+// refreshes per frame and holds it, so the cadence is steady.  Set to 0 to
+// free-run (and to see the beating for yourself).
+#ifndef BH_FRAME_PACE
+#define BH_FRAME_PACE 1
+#endif
+
+// How often the touch controller is polled, in ms.  Every loop iteration is an
+// I2C transaction in the middle of the frame path; 20 ms is 50 Hz, well inside
+// the 100 ms dismissal budget of acceptance criterion 10.
+#ifndef BH_TOUCH_POLL_MS
+#define BH_TOUCH_POLL_MS 20u
+#endif
+
 // --- idle manager (PLAN_2 sec.5 Phase 5) ------------------------------------
 
 // Overridable from build_flags -- a 60 s wait is right in service but tedious
@@ -104,13 +121,13 @@
 //
 // Raise GATE and ONSET to make it deafer, lower them to make it twitchier.
 #ifndef BH_MIC_GATE_DB
-#define BH_MIC_GATE_DB    9.0f
+#define BH_MIC_GATE_DB    6.0f
 #endif
 #ifndef BH_MIC_FULL_DB
-#define BH_MIC_FULL_DB   32.0f
+#define BH_MIC_FULL_DB   26.0f
 #endif
 #ifndef BH_MIC_ONSET_DB
-#define BH_MIC_ONSET_DB  13.0f
+#define BH_MIC_ONSET_DB   9.0f
 #endif
 
 // --- panel ------------------------------------------------------------------

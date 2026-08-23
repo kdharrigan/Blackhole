@@ -85,8 +85,11 @@ void bh_hud_report(uint32_t now_ms)
 #if BH_ACOUSTIC
     const bh_audio_state_t *a = bh_audio_state();
     if (a->active)
-        Serial.printf("  mic %5.1f dB (floor %5.1f, +%4.1f)%s",
-                      a->db, a->floor_db, a->excess_db, a->onset ? " HIT" : "");
+        Serial.printf("  mic %5.1f dB (floor %5.1f, +%4.1f) gain %3u%s",
+                      a->db, a->floor_db, a->excess_db,
+                      (unsigned)bh_audio_gain(now_ms), a->onset ? " HIT" : "");
+    else
+        Serial.print("  mic INACTIVE (no codec -- see the I2C scan at boot)");
 #endif
     Serial.println();
 #else

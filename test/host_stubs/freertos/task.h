@@ -3,3 +3,5 @@
 typedef void *TaskHandle_t;
 BaseType_t xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t,
                                    void *, int, TaskHandle_t *, int);
+
+#define taskYIELD() ((void)0)

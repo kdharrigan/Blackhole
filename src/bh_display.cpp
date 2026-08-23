@@ -255,6 +255,33 @@ void bh_display_swap(void)
 
 uint32_t bh_display_vsync_count(void) { return s_vsync; }
 
+void bh_i2c_scan(void)
+{
+    Serial.print("bh_i2c: ");
+    int found = 0;
+    for (uint8_t a = 0x08; a < 0x78; a++) {
+        Wire.beginTransmission(a);
+        if (Wire.endTransmission() == 0) {
+            const char *who = "";
+            switch (a) {
+            case 0x20: who = "TCA9554";  break;
+            case 0x34: who = "AXP2101";  break;
+            case 0x5D: case 0x14: who = "GT911"; break;
+            case 0x18: who = "ES8311";   break;
+            case 0x40: case 0x41: who = "ES7210"; break;
+            case 0x48: case 0x49: who = "ADS1115"; break;
+            case 0x51: who = "PCF85063"; break;
+            case 0x6B: who = "QMI8658";  break;
+            default: break;
+            }
+            Serial.printf("0x%02X%s%s  ", a, *who ? ":" : "", who);
+            found++;
+        }
+    }
+    if (!found) Serial.print("(nothing answered!)");
+    Serial.println();
+}
+
 void bh_display_restart(void)
 {
     if (s_panel) esp_lcd_rgb_panel_restart(s_panel);

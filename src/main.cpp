@@ -57,6 +57,8 @@ void setup()
         for (;;) delay(1000);
     }
 
+    bh_i2c_scan();
+
     if (!bh_display_init()) {
         Serial.println("display init failed -- check board_config.h");
         for (;;) delay(1000);
@@ -94,7 +96,16 @@ void loop()
 {
     const uint32_t now = millis();
 
-    if (bh_touch_pressed()) {
+    // Rate-limited: every loop iteration is an I2C transaction, and polling it
+    // flat out puts one in the middle of every frame.
+    static uint32_t s_last_touch_ms = 0;
+    bool touched = false;
+    if (now - s_last_touch_ms >= BH_TOUCH_POLL_MS) {
+        s_last_touch_ms = now;
+        touched = bh_touch_pressed();
+    }
+
+    if (touched) {
         // Light is never an activity signal; touch is the only thing that
         // dismisses the screensaver (PLAN_2 sec.6).
 #if BH_TOUCH_DISMISS

@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "board_config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,6 +31,20 @@ void bh_display_swap(void);
 // shifted, this puts it back without a reboot -- that failure mode comes from
 // PSRAM contention during a frame, and the peripheral cannot recover on its own.
 void bh_display_restart(void);
+
+// Nominal refresh period in microseconds, from the timing block.  A frame that
+// lands just over this alternates between one and two refreshes -- 42 fps and
+// 21 fps beating against each other, which is what jitter usually is here.
+#define BH_REFRESH_US \
+    ((uint32_t)((uint64_t)(LCD_H_RES + LCD_HSYNC_FRONT + LCD_HSYNC_BACK + \
+                           LCD_HSYNC_PULSE) * \
+                (uint64_t)(LCD_V_RES + LCD_VSYNC_FRONT + LCD_VSYNC_BACK + \
+                           LCD_VSYNC_PULSE) * 1000000ULL / LCD_PCLK_HZ))
+
+// Probe every I2C address and print what answered.  The board should show
+// 0x20 TCA9554, 0x34 AXP2101, 0x5D or 0x14 GT911, 0x18 ES8311, 0x51 RTC,
+// 0x6B IMU -- anything missing points straight at the subsystem that will fail.
+void bh_i2c_scan(void);
 
 // vsync counter, for measuring the achieved refresh rate in Phase 0.
 uint32_t bh_display_vsync_count(void);
