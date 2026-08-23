@@ -21,6 +21,11 @@ uint16_t *bh_display_back_buffer(void);
 // Hand the back buffer to the panel; it becomes visible at the next vsync.
 void bh_display_swap(void);
 
+// Resync the RGB peripheral.  If the image ever slides sideways and stays
+// shifted, this puts it back without a reboot -- that failure mode comes from
+// PSRAM contention during a frame, and the peripheral cannot recover on its own.
+void bh_display_restart(void);
+
 // vsync counter, for measuring the achieved refresh rate in Phase 0.
 uint32_t bh_display_vsync_count(void);
 

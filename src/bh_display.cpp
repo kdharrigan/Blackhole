@@ -204,6 +204,11 @@ void bh_display_swap(void)
 
 uint32_t bh_display_vsync_count(void) { return s_vsync; }
 
+void bh_display_restart(void)
+{
+    if (s_panel) esp_lcd_rgb_panel_restart(s_panel);
+}
+
 void bh_display_set_backlight(uint8_t level)
 {
 #if BL_USE_AXP2101 && defined(BH_HAVE_XPOWERS)

@@ -37,28 +37,46 @@ the board configuration is transcribed from the vendor demo (see below).
 git clone https://github.com/kdharrigan/Blackhole.git
 cd Blackhole
 git checkout claude/waveshare-board-codegen-t5re8b
-
-python3 -m pip install -r tools/requirements.txt
-
-# Everything below runs on your laptop, no board required:
-python3 tools/test_physics.py        # geodesic integrator vs analytic results
-python3 tools/check_acceptance.py    # the acceptance criteria that are offline
-python3 tools/compare_host.py        # firmware C vs the preview, bit for bit
-python3 tools/preview.py --lamp 45   # render a frame from the baked LUTs
 ```
 
-The baked LUTs are committed, so you can build firmware without re-running the
-bake. To regenerate them (≈65 s):
+Everything below runs on your laptop, no board required.
+
+**Linux / macOS**
 
 ```bash
-python3 tools/generate_lut.py
+python3 run.py deps
+python3 run.py all-checks
+python3 run.py preview
 ```
+
+**Windows (PowerShell)**
+
+```powershell
+py run.py deps
+py run.py all-checks
+py run.py preview
+```
+
+`py run.py` on its own lists the available tasks. There is also a `Makefile`
+with the same targets for Unix shells, but `run.py` works everywhere and is the
+one to reach for. Individual tools can be run directly too:
+`py tools/preview.py --lamp 45`.
+
+Two of the checks (`compare`, `syntax`) build the firmware sources for your own
+machine and so need a native C++ compiler. That is standard on Linux and macOS
+and usually absent on Windows; without one they report **SKIP** rather than
+failing, and `run.py` says plainly which checks did not run. See
+`tools/hostcc.py` for the shortest route to a Windows `g++` if you want them.
+
+The baked LUTs are committed, so you can build firmware without re-running the
+bake. To regenerate them (≈65 s): `py run.py bake`.
 
 ### Building for the board
 
 1. **Fill in `src/board_config.h`.** It ships with placeholder pins and a
    placeholder ST7701 init sequence, and a `#error` that stops the build until
-   you set `BOARD_CONFIG_VERIFIED 1`. Transcribe the values from the
+   you set `BOARD_CONFIG_VERIFIED 1`. **`pio run` will fail on that `#error`
+   until you do — that is the gate working, not a broken build.** Transcribe the values from the
    `ESP32-S3-Touch-LCD-4B-Demo` archive on the Waveshare wiki. The wiki page
    itself does not publish the GPIO map or the RGB timings, and the 4.3″/7″
    boards use a different map — copying from those gives a rolling or

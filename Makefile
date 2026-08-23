@@ -1,5 +1,8 @@
-# Convenience targets.  Everything here runs on a workstation; the firmware
-# itself is built with `pio run`.
+# Convenience targets for Unix shells.  On Windows (or anywhere without make)
+# use the equivalent cross-platform runner instead:
+#     py run.py all-checks
+#
+# Everything here runs on a workstation; the firmware is built with `pio run`.
 
 PY ?= python3
 
@@ -31,7 +34,7 @@ check:
 	$(PY) tools/check_acceptance.py
 
 syntax:
-	./test/syntax_check.sh
+	$(PY) test/syntax_check.py
 
 preview:
 	$(PY) tools/preview.py --out bh_preview_lut.png

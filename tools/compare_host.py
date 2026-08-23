@@ -16,14 +16,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import preview as V
 import bh_physics as P
 import bh_feed as F
+import hostcc
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, 'build_host', 'host_render')
+BIN = hostcc.exe(os.path.join(ROOT, 'build_host', 'host_render'))
 
 
-def build():
+def build(cc):
     os.makedirs(os.path.join(ROOT, 'build_host'), exist_ok=True)
-    cmd = ['g++', '-O2', '-Wall', '-Wextra', '-I', os.path.join(ROOT, 'src'),
+    cmd = [cc, '-O2', '-Wall', '-Wextra', '-I', os.path.join(ROOT, 'src'),
            '-o', BIN,
            os.path.join(ROOT, 'test', 'host_render', 'main.cpp'),
            os.path.join(ROOT, 'src', 'bh_render.cpp'),
@@ -37,7 +38,14 @@ def main(argv):
     # (t_ms, lamp bezel angle or None)
     cases = [(0.0, None), (1500.0, None), (4321.0, None),
              (0.0, 45.0), (2000.0, 300.0), (7777.0, 137.0)]
-    build()
+
+    cc = hostcc.find()
+    if cc is None:
+        print("SKIP -- " + hostcc.help_text().splitlines()[0])
+        print()
+        print(hostcc.help_text())
+        return 77          # distinct from pass(0) and fail(1): could not run
+    build(cc)
     meta = V.load_meta()
     assets = V.Assets(meta)
     W, H = int(meta['BH_PANEL_W']), int(meta['BH_PANEL_H'])

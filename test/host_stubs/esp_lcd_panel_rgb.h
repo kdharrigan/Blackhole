@@ -24,3 +24,4 @@ int esp_lcd_new_rgb_panel(const esp_lcd_rgb_panel_config_t *, esp_lcd_panel_hand
 int esp_lcd_rgb_panel_register_event_callbacks(esp_lcd_panel_handle_t,
         const esp_lcd_rgb_panel_event_callbacks_t *, void *);
 int esp_lcd_rgb_panel_get_frame_buffer(esp_lcd_panel_handle_t, uint32_t, void **, ...);
+int esp_lcd_rgb_panel_restart(esp_lcd_panel_handle_t);
