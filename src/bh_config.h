@@ -92,6 +92,27 @@
 // Feed overlay decay per frame, Q8.  248/256 gives a ~1.1 s half-life at 30 FPS.
 #define BH_OVERLAY_DECAY_Q8 248
 
+// --- microphone (PLAN_2 has no section for this; same rules as the ring) -----
+
+// Sensitivity, all in dB above the room's own noise floor.
+//
+//   GATE  nothing below this at all.  This is the knob that matters: without a
+//         gate, ordinary room tone sits a few dB over the floor and the display
+//         breathes constantly.
+//   FULL  excess that drives the acoustic layer to full brightness.
+//   ONSET rise, in one tick, that counts as a transient (a clap).
+//
+// Raise GATE and ONSET to make it deafer, lower them to make it twitchier.
+#ifndef BH_MIC_GATE_DB
+#define BH_MIC_GATE_DB    9.0f
+#endif
+#ifndef BH_MIC_FULL_DB
+#define BH_MIC_FULL_DB   32.0f
+#endif
+#ifndef BH_MIC_ONSET_DB
+#define BH_MIC_ONSET_DB  13.0f
+#endif
+
 // --- panel ------------------------------------------------------------------
 
 // Suspend the radios while the screensaver runs: Wi-Fi/BLE PSRAM traffic shows

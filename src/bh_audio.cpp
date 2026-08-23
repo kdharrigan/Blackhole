@@ -32,11 +32,14 @@ static uint32_t s_last_tick_ms = 0;
 // sustained noise still decays into the floor and stops driving the display.
 #define FLOOR_TAU_UP_MS    8000.0f
 #define FLOOR_TAU_DOWN_MS  1500.0f
-#define ONSET_DB           6.0f      // rise over one tick that counts as a hit
 #define ONSET_REFRACTORY   250u
 #define ONSET_DECAY_MS     900.0f
-#define EXCESS_FULL_DB     24.0f     // dB above the floor that means "full"
 #define DB_FLOOR         -70.0f
+
+// Sensitivity lives in bh_config.h so it can be tuned from build_flags.
+#define ONSET_DB           BH_MIC_ONSET_DB
+#define GATE_DB            BH_MIC_GATE_DB
+#define EXCESS_FULL_DB     BH_MIC_FULL_DB
 
 // ---------------------------------------------------------------------------
 
@@ -168,7 +171,9 @@ void bh_audio_tick(uint32_t now_ms)
         (now_ms - s_last_onset_ms) > ONSET_REFRACTORY) {
         s_st.onset = true;
         s_last_onset_ms = now_ms;
-        s_st.onset_level = fminf(1.0f, excess / EXCESS_FULL_DB);
+        s_st.onset_level = fminf(1.0f, (excess - GATE_DB) /
+                                       (EXCESS_FULL_DB - GATE_DB));
+        if (s_st.onset_level < 0.0f) s_st.onset_level = 0.0f;
     }
     s_prev_excess = excess;
 }
@@ -179,8 +184,10 @@ uint16_t bh_audio_gain(uint32_t now_ms)
 {
     if (!s_st.active) return 0;
 
-    // Sustained component: how far above the room's own floor we are.
-    float g = s_st.excess_db / EXCESS_FULL_DB;
+    // Sustained component, gated: room tone sits a few dB over the floor and
+    // would otherwise keep the display permanently breathing.  Below the gate
+    // the answer is exactly zero, not "a bit".
+    float g = (s_st.excess_db - GATE_DB) / (EXCESS_FULL_DB - GATE_DB);
     if (g < 0.0f) g = 0.0f;
     if (g > 1.0f) g = 1.0f;
 
