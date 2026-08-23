@@ -5,7 +5,7 @@
 
 // Content hash of every baked asset; printed at boot so a firmware image and
 // its LUTs can never be silently mismatched.
-#define BH_LUT_HASH        "90a279aa235659bd"
+#define BH_LUT_HASH        "e2db06f8499f4875"
 
 #define BH_RENDER_W        240
 #define BH_RENDER_H        240
@@ -40,7 +40,7 @@
 // wavefronts march inward at BH_SND_PERIOD_MS per wrap.
 #define BH_SND_WAVES       4u
 #define BH_SND_PERIOD_MS   2400u
-#define BH_SND_R_SONIC     6.00f
+#define BH_SND_R_SONIC     4.60f
 
 // Feed amplitudes, Q8.  The baked stamps and the glow cone are normalised to
 // 0..255; these convert that into ramp-index units, so a full-strength stream

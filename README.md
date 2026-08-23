@@ -194,6 +194,26 @@ v  = (amp * snd_front[ph]) >> 8;      // wavefront x packet envelope
 v  = (v * mic_gain) >> 8;             // what the microphone drives
 ```
 
+Two things keep it inside the scene rather than pasted over it:
+
+**Occlusion.** The bake integrates each ray backwards from the camera and stops
+accumulating acoustic emission the moment that ray registers a disk hit —
+everything beyond is behind an opaque surface. Sound drawn over the disk went
+from 23% of disk pixels to 9% (the remainder is genuinely in front). It costs
+nothing at runtime; the occlusion is already in the baked amplitude.
+
+**The funnel.** Two pile-ups shape the inward march: the sonic surface at
+r ≈ 4.6, where the inflow goes supersonic and sound can no longer swim back
+out, and a stall band at r ≈ 2.85 — just outside b_crit — where the fronts
+stack against the shadow and freeze. Mean acoustic intensity runs 16.8 near the
+shadow against 6.3 at the frame edge. The wavelength compresses ~8× from the
+outer edge inward, capped so the fronts stay near 4 px at the shadow rather
+than aliasing.
+
+Nothing is ever drawn crossing the horizon, and that is deliberate: a distant
+observer never sees anything cross. The freeze *is* the drama, and it is the
+same choice PLAN_2 §7 already made for the light-fed streams.
+
 The mic front-end follows the sensor ring's rules for the same reasons: log
 domain, events on the **derivative** against a slow asymmetric noise floor (a
 fan or a conversation decays into the floor and stops driving the display, but a

@@ -75,7 +75,13 @@ SND_RMAX     = 26.0      # outermost ripple
 SND_K        = 3.2       # fronts per unit ln(rho - 0.95)
 SND_FRONT_SIG = 0.075    # front width, in phase units
 SND_ANGWIN   = 65.0      # angular half-width (deg) around the mic direction
-SND_R_SONIC  = 6.0       # sonic surface: fronts pile up and brighten here
+SND_R_SONIC  = 4.6       # sonic surface: fronts pile up and brighten here
+SND_PILE_GAIN = 2.4      # strength of that pile-up
+SND_PILE_W    = 0.75     # ... and its width
+SND_K2       = 2.5       # extra inward wavelength compression, 1/(rho-0.95)
+SND_STALL_R  = 2.85      # terminal stall band, just outside b_crit = 2.598
+SND_STALL_GAIN = 3.0     # where the fronts stack against the shadow and freeze
+SND_STALL_W  = 0.30
 SND_SLAB_SIG = 0.55      # slab thickness along the view axis
 SND_SLAB_CUT = 1.5       # ... truncated here
 SND_R_TINT   = 2.0       # below this the wave is plunging: switch tint
@@ -90,8 +96,14 @@ def snd_envelope(rho):
     """Everything in the acoustic emission that does NOT depend on phase:
     amplitude falloff, the sonic-surface pile-up, and the redshift fade."""
     rho = np.asarray(rho, dtype=np.float64)
-    pile = 1.0 + 1.5 * np.exp(-((rho - SND_R_SONIC) / 0.9) ** 2)
-    amp = (0.30 + 1.15 / (0.5 + 0.30 * rho)) * pile
+    # Two pile-ups.  The sonic surface is where the inflow goes supersonic and
+    # sound can no longer swim back out; the stall band just outside b_crit is
+    # where the wavefronts stack against the shadow and freeze.  That freeze is
+    # the whole drama -- a distant observer never sees anything cross, so the
+    # last thing visible is the pile, not a plunge.
+    pile = 1.0 + SND_PILE_GAIN * np.exp(-((rho - SND_R_SONIC) / SND_PILE_W) ** 2)
+    stall = 1.0 + SND_STALL_GAIN * np.exp(-((rho - SND_STALL_R) / SND_STALL_W) ** 2)
+    amp = (0.30 + 1.15 / (0.5 + 0.30 * rho)) * pile * stall
     fade = np.sqrt(np.clip(1.0 - 1.0 / np.maximum(rho, 1.0001), 0.0, 1.0)) ** PLUNGE_EXP
     return amp * fade
 
@@ -99,7 +111,12 @@ def snd_envelope(rho):
 def snd_phase(rho):
     """Wavefronts equally spaced in ln(rho - 0.95): the wavelength compresses
     geometrically inward, which is what an accelerating inflow does to sound."""
-    return SND_K * np.log(np.maximum(np.asarray(rho) - 0.95, 1e-4))
+    u = np.maximum(np.asarray(rho) - 0.95, 1e-4)
+    # The log term alone already compresses the wavelength ~6x from the outer
+    # edge to the ISCO.  The 1/u term steepens that further as the shadow is
+    # approached, without ever reversing (d/drho stays positive everywhere), and
+    # is capped so the fronts stay above ~3 px at b_crit rather than aliasing.
+    return SND_K * np.log(u) - SND_K2 / u
 
 
 def snd_front_profile(n=256, sigma=SND_FRONT_SIG,
@@ -388,8 +405,14 @@ def trace(pos0, dir0, cfg=None, want_time=True):
             zeta = mid @ npl
             q = mid - zeta[:, None] * npl[None, :]
             rho = np.linalg.norm(q, axis=-1)
+            # Occlusion: stop accumulating once this ray has hit the disk.
+            # We integrate backwards from the camera, so a registered disk hit
+            # means everything further along is behind an opaque surface.  This
+            # is what stops the wave reading as an overlay pasted in front of
+            # the scene -- roughly a quarter of the disk had sound drawn over it.
+            unblocked = n_hits[idx] == 0
             ok = ((np.abs(zeta) < SND_SLAB_CUT) & (rho > 1.001) &
-                  (rho < SND_RMAX))
+                  (rho < SND_RMAX) & unblocked)
             if ok.any():
                 oi = np.nonzero(ok)[0]
                 rr = rho[oi]

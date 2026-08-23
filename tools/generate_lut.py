@@ -422,11 +422,20 @@ def bake_snd_ramp(amp_max, n=256):
     included -- and the blit needs no branch beyond "is it nonzero".
     """
     out = np.zeros((n, 3), dtype=np.uint8)
-    for half, tint, gain, clip_at in ((0, P.SND_TINT_OUT, P.SND_GAIN_OUT, 2.2),
-                                      (128, P.SND_TINT_IN, P.SND_GAIN_IN, 2.0)):
+    # The knee scale is 1.0, not the reference's 2.2/2.0: those assumed the
+    # desktop bloom pass would carry the over-range energy, and there is no
+    # bloom here, so anything above 1.0 is just clipped white and wasted index
+    # range.
+    for half, tint, gain, clip_at in ((0, P.SND_TINT_OUT, P.SND_GAIN_OUT, 1.0),
+                                      (128, P.SND_TINT_IN, P.SND_GAIN_IN, 1.0)):
         i = np.arange(128)
         acc = (i / 127.0) * amp_max
-        v = np.clip(acc * gain, 0.0, clip_at)
+        # Soft knee instead of a hard clip.  Strengthening the inner pile-up
+        # raised the peak well past clip_at, and a hard clip then spent the top
+        # half of the index range on one saturated colour while crushing the
+        # outer rings into the bottom few.  This is linear where it used to be
+        # and rolls off smoothly where it used to flatten.
+        v = clip_at * (1.0 - np.exp(-acc * gain / clip_at))
         rgb = np.clip(v[:, None] * np.array(tint)[None, :], 0.0, 1.0) ** P.GAMMA
         out[half:half + 128] = np.round(rgb * 255.0).astype(np.uint8)
     out[0] = 0
