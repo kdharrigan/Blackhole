@@ -10,6 +10,11 @@ extern "C" {
 // mux select lines come off this expander's spare bits -- there are no free
 // ESP32 GPIOs on this board (PLAN_2 sec.6).
 void bh_tca_set(int bit, bool level);
+void bh_tca_input(int bit);
+
+// Reset the GT911 through the expander, holding INT low so it latches 0x5D.
+// Called by bh_display_init() before the panel comes up.
+void bh_display_reset_touch(void);
 
 // Brings up the ST7701 over its 3-wire command interface, then starts the RGB
 // peripheral with two PSRAM framebuffers.
@@ -29,7 +34,8 @@ void bh_display_restart(void);
 // vsync counter, for measuring the achieved refresh rate in Phase 0.
 uint32_t bh_display_vsync_count(void);
 
-// Backlight, 0..255.  On this board that is an AXP2101 rail, not a PWM pin.
+// Backlight, 0..255.  A NO-OP on the 4B by default -- see board_config.h.
+// The screensaver fade runs on the software LUT gain instead.
 void bh_display_set_backlight(uint8_t level);
 
 // PLAN_2 sec.2 gate: solid R / G / B / white / black.  Run this and confirm the

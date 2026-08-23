@@ -1,177 +1,221 @@
 // ---------------------------------------------------------------------------
 // board_config.h -- Waveshare ESP32-S3-Touch-LCD-4B hardware description
-// ---------------------------------------------------------------------------
 //
-//  !!  READ THIS BEFORE YOU BUILD  !!
+// The pin map, timings and expander bit assignments below are transcribed from
+// a build that is KNOWN WORKING on this exact board (kdharrigan/CMS-LCD,
+// firmware-esp32-lcd/), cross-checked against Arduino_GFX's own ST7701 tables.
+// See docs/WAVESHARE_ESP32S3_TOUCH_LCD_4B.md for the source and the reasoning.
 //
-// Every value in this file must be transcribed from the vendor demo archive
-// `ESP32-S3-Touch-LCD-4B-Demo` (Waveshare wiki -> Resources).  The wiki page
-// itself does NOT publish the GPIO map or the RGB timings, and the 4.3"/7"
-// boards use a DIFFERENT map -- copying from them produces a rolling or
-// colour-swapped panel that costs a day to diagnose.
+// Treat these as authoritative over anything found online: most Waveshare demo
+// code targets the 4.3B, the ESP32_Display_Panel presets, or ESP-IDF, and none
+// of those drop in cleanly here.
 //
-// The values below are PLACEHOLDERS.  They are here so the project compiles
-// and so you can see the shape of what is needed; they are not claimed to be
-// correct for your board.  Replace each group, then set BOARD_CONFIG_VERIFIED
-// to 1.  Fill in the `cite:` comment for each group with the demo file and
-// line you took it from -- future you will want to know.
-//
-// Extraction checklist (PLAN_2 sec.2):
-//   [ ] 16 RGB data GPIOs: R0-R4, G0-G5, B0-B4
-//   [ ] DE, VSYNC, HSYNC, PCLK
-//   [ ] ST7701 command interface pins (direct GPIO or TCA9554 bits)
-//   [ ] ST7701 init sequence, byte for byte
-//   [ ] RGB timing: pclk Hz, h/v front porch, back porch, pulse width, polarity
-//   [ ] GT911 SDA/SCL/INT/RST and the address that actually ACKs (0x5D or 0x14)
-//   [ ] TCA9554 address and bit map
-//
-// GATE: do not write or enable render code until solid R / G / B / white /
-// black full screens display with no roll, shimmer or horizontal offset.
-// Red showing as blue means the R and B pin groups are swapped.
-// `bh_display_test_pattern()` in bh_display.cpp drives exactly that test.
+// STILL VERIFY ON YOUR HARDWARE.  BOARD_CONFIG_VERIFIED is 1 because these
+// values came off working hardware, but the sec.2 colour gate exists for a
+// reason -- run it (BH_BRINGUP=1, the default) before enabling the renderer.
 // ---------------------------------------------------------------------------
 
 #pragma once
 #include <stdint.h>
 
-// Flip to 1 once every group below has been transcribed and cited.
-// (Can also be set from build_flags, e.g. -DBOARD_CONFIG_VERIFIED=1.)
+// Set to 0 to re-arm the "transcribe the pin map" guard, e.g. if you are
+// porting this to a different board.
 #ifndef BOARD_CONFIG_VERIFIED
-#define BOARD_CONFIG_VERIFIED 0
+#define BOARD_CONFIG_VERIFIED 1
 #endif
 
 #if !BOARD_CONFIG_VERIFIED
-#error "board_config.h still holds placeholder pins/timings. Transcribe them \
-from the ESP32-S3-Touch-LCD-4B-Demo archive, then set BOARD_CONFIG_VERIFIED 1. \
-See the checklist at the top of this file."
+#error "board_config.h has been marked unverified. Transcribe the pin map and \
+timings for your board, then set BOARD_CONFIG_VERIFIED 1."
 #endif
 
 // ---------------------------------------------------------------------------
-// Panel geometry -- these are board facts, not placeholders.
+// Panel geometry
 // ---------------------------------------------------------------------------
 #define LCD_H_RES 480
 #define LCD_V_RES 480
 
 // ---------------------------------------------------------------------------
-// RGB parallel data bus.                          cite: ____________________
-// Order matters: index 0 is the least significant bit of each colour group.
-// ---------------------------------------------------------------------------
-#define LCD_PIN_R0 -1
-#define LCD_PIN_R1 -1
-#define LCD_PIN_R2 -1
-#define LCD_PIN_R3 -1
-#define LCD_PIN_R4 -1
-
-#define LCD_PIN_G0 -1
-#define LCD_PIN_G1 -1
-#define LCD_PIN_G2 -1
-#define LCD_PIN_G3 -1
-#define LCD_PIN_G4 -1
-#define LCD_PIN_G5 -1
-
-#define LCD_PIN_B0 -1
-#define LCD_PIN_B1 -1
-#define LCD_PIN_B2 -1
-#define LCD_PIN_B3 -1
-#define LCD_PIN_B4 -1
-
-// ---------------------------------------------------------------------------
-// RGB sync / clock.                               cite: ____________________
-// ---------------------------------------------------------------------------
-#define LCD_PIN_DE    -1
-#define LCD_PIN_VSYNC -1
-#define LCD_PIN_HSYNC -1
-#define LCD_PIN_PCLK  -1
-#define LCD_PIN_DISP  -1   // -1 if the panel has no DISP/EN line
-
-// ---------------------------------------------------------------------------
-// RGB timing block.                               cite: ____________________
+// RGB565 parallel bus, 16-bit.
 //
-// refresh = pclk / ((H_RES+hfp+hbp+hsw) * (V_RES+vfp+vbp+vsw))
+// The board's silk labels the nets R1-R5 / G0-G5 / B1-B5 because the panel's
+// colour LSBs are not wired, so the R1..R5 nets land in the driver's R0..R4
+// slots (likewise blue).
 //
-// Start at the vendor's pclk.  Phase 0 of the build plan asks you to find the
-// maximum stable pclk and then back off 20%; every extra MHz here is PSRAM
-// bandwidth taken away from the renderer (PLAN_2 sec.3).
+// NOTE G0 = IO21, THEN IO8, IO18.  Any list that reads "G0-5 = 8,18,21,45,38,39"
+// is sorted by pin number, not by bit position, and will scramble green.
 // ---------------------------------------------------------------------------
-#define LCD_PCLK_HZ        (16 * 1000 * 1000)
+#define LCD_PIN_R0 10
+#define LCD_PIN_R1 11
+#define LCD_PIN_R2 12
+#define LCD_PIN_R3 13
+#define LCD_PIN_R4 14
+
+#define LCD_PIN_G0 21
+#define LCD_PIN_G1  8
+#define LCD_PIN_G2 18
+#define LCD_PIN_G3 45
+#define LCD_PIN_G4 38
+#define LCD_PIN_G5 39
+
+#define LCD_PIN_B0 40
+#define LCD_PIN_B1 41
+#define LCD_PIN_B2 42
+#define LCD_PIN_B3  2
+#define LCD_PIN_B4  1
+
+// ---------------------------------------------------------------------------
+// RGB sync / clock
+// ---------------------------------------------------------------------------
+#define LCD_PIN_DE    17
+#define LCD_PIN_VSYNC  3
+#define LCD_PIN_HSYNC 46
+#define LCD_PIN_PCLK   9
+#define LCD_PIN_DISP  -1   // this panel has no DISP/EN line
+
+// ---------------------------------------------------------------------------
+// RGB timing.
+//
+//   refresh = pclk / ((480+hfp+hbp+hsw) * (480+vfp+vbp+vsw))
+//           = 12 MHz / (548 * 518) = 42.3 Hz
+//
+// 12 MHz is Arduino_GFX's default for a 16-bit bus, and is what the working
+// build ran at.  A LOWER pclk is actively good for us: scan-out is a constant
+// drain on the PSRAM bandwidth the renderer needs (PLAN_2 sec.3), and 42 Hz is
+// comfortably above the 25 FPS target.  Raise it only if you have a reason, and
+// re-run the Phase 0 bench if you do.
+//
+// If the image tears or sits shifted, the official BSP alternative is
+//   hfp=20 hpw=10 hbp=10 / vfp=10 vpw=10 vbp=10, pclk 16 MHz.
+// ---------------------------------------------------------------------------
+#define LCD_PCLK_HZ        (12 * 1000 * 1000)
 #define LCD_HSYNC_FRONT     10
-#define LCD_HSYNC_BACK      10
+#define LCD_HSYNC_BACK      50
 #define LCD_HSYNC_PULSE      8
 #define LCD_VSYNC_FRONT     10
-#define LCD_VSYNC_BACK      10
+#define LCD_VSYNC_BACK      20
 #define LCD_VSYNC_PULSE      8
 
-#define LCD_PCLK_ACTIVE_NEG  1   // 1 = data latched on the falling edge
-#define LCD_DE_IDLE_HIGH     0
-#define LCD_PCLK_IDLE_HIGH   0
+// Arduino_GFX passes hsync_polarity/vsync_polarity = 1 for this panel, and maps
+// them as  idle_low = (polarity == 0) ? 1 : 0  -- so both idle_low flags are 0.
 #define LCD_HSYNC_IDLE_LOW   0
 #define LCD_VSYNC_IDLE_LOW   0
+#define LCD_DE_IDLE_HIGH     0
+#define LCD_PCLK_ACTIVE_NEG  0
+#define LCD_PCLK_IDLE_HIGH   0
 
-// Double buffering.  Two framebuffers let us swap on the vsync callback
-// instead of tearing; each costs 450 KB of PSRAM.
+// Two framebuffers, 450 KB each in PSRAM, swapped on vsync.
 #define LCD_NUM_FB           2
 
 // ---------------------------------------------------------------------------
-// I2C bus (GT911 touch, TCA9554 expander, AXP2101 PMIC, ADS1115 sensor ADCs)
-//                                                 cite: ____________________
+// I2C -- one shared bus; everything on this board hangs off it.
+// Scan should show: 0x20 TCA9554, 0x34 AXP2101, 0x5D (or 0x14) GT911,
+//                   0x18 ES8311, 0x51 PCF85063, 0x6B QMI8658
 // ---------------------------------------------------------------------------
-#define I2C_PIN_SDA  -1
-#define I2C_PIN_SCL  -1
+#define I2C_PIN_SDA  47
+#define I2C_PIN_SCL  48
 #define I2C_FREQ_HZ  400000
 
-#define GT911_ADDR_PRIMARY   0x5D   // probe this first, then 0x14
+#define GT911_ADDR_PRIMARY   0x5D
 #define GT911_ADDR_SECONDARY 0x14
-#define GT911_PIN_INT        -1
-#define GT911_PIN_RST        -1     // may be a TCA9554 bit; see below
+#define GT911_PIN_INT        -1     // on the expander, not a GPIO -- see below
+#define GT911_PIN_RST        -1
 
 #define TCA9554_ADDR   0x20
 #define AXP2101_ADDR   0x34
 
-// TCA9554 bit assignments.                        cite: ____________________
-// Set to -1 for any line that is a direct GPIO instead of an expander bit.
-#define TCA_BIT_LCD_RST     -1
-#define TCA_BIT_TP_RST      -1
-// Spare expander bits drive the analog mux select lines for the sensor ring
-// (PLAN_2 sec.6) -- there are no free ESP32 GPIOs on this board.
-#define TCA_BIT_MUX_S0      -1
-#define TCA_BIT_MUX_S1      -1
-#define TCA_BIT_MUX_S2      -1
-#define TCA_BIT_MUX_S3      -1
-#define TCA_BIT_MUX_EN_A    -1   // enable for mux A (zones 0..15)
-#define TCA_BIT_MUX_EN_B    -1   // enable for mux B (zones 16..19)
-
 // ---------------------------------------------------------------------------
-// Backlight.  On this board the backlight is a PMIC rail (AXP2101 DLDO1), not
-// a GPIO PWM channel -- so brightness control goes through XPowersLib, and the
-// screensaver fade ramps this rail *and* a software gain (PLAN_2 sec.5 Phase 5).
-//                                                 cite: ____________________
-// ---------------------------------------------------------------------------
-#define BL_USE_AXP2101      1
-#define BL_AXP_RAIL_MV_MIN  2600
-#define BL_AXP_RAIL_MV_MAX  3300
-
-// ---------------------------------------------------------------------------
-// ST7701 command interface.                       cite: ____________________
+// TCA9554 expander bit map -- the part people miss.  The panel cannot be
+// initialised without it, and the GT911 cannot be reset or have its address
+// latched without it either.
 //
-// The ST7701 takes its init over a 3-wire 9-bit SPI (SCL/SDA/CS), which on
-// this board may hang off the TCA9554 rather than real GPIOs.  Set the pins
-// that exist and leave the others -1; bh_display.cpp bit-bangs either way.
+//   EXIO0  LCD CS        EXIO4  (free -- the ONLY spare bit)
+//   EXIO1  LCD SDA       EXIO5  GT911 RST
+//   EXIO2  LCD SCL       EXIO6  GT911 INT
+//   EXIO3  speaker amp   EXIO7  LCD RST
+// ---------------------------------------------------------------------------
+#define TCA_BIT_LCD_CS      0
+#define TCA_BIT_LCD_SDA     1
+#define TCA_BIT_LCD_SCL     2
+#define TCA_BIT_SPK_EN      3
+#define TCA_BIT_SPARE       4
+#define TCA_BIT_TP_RST      5
+#define TCA_BIT_TP_INT      6
+#define TCA_BIT_LCD_RST     7
+
+// ---------------------------------------------------------------------------
+// Backlight -- GPIO4, and DO NOT DRIVE IT.
+//
+// The AP3032 driver is enabled by its own pull and the panel lights on power-up.
+// Driving GPIO4 at all -- even digitalWrite(4, HIGH) -- has been observed to
+// leave the screen DARK on this board, and Waveshare's own working Hello-World
+// never touches it.  A black screen after a successful panel init is almost
+// always this.
+//
+// The 4B also needs no AXP2101 rail sequencing: panel, touch and backlight all
+// come up on PMU defaults and the working firmware never writes to 0x34.
+// (Guides for other Waveshare boards insist otherwise; on this one it is wasted
+// effort at best.)
+//
+// Consequence for the screensaver: the fade is done ENTIRELY with the software
+// gain on the LUT (PLAN_2 sec.5 Phase 5 wanted both).  That is no loss -- the
+// plan itself notes the hole materialising out of black looks better than
+// dimming the panel.  Set BL_ALLOW_DRIVE to 1 only after you have confirmed the
+// polarity on your own hardware.
+// ---------------------------------------------------------------------------
+#define BL_PIN            4
+#define BL_ALLOW_DRIVE    0
+#define BL_USE_AXP2101    0
+
+// ---------------------------------------------------------------------------
+// ST7701 command interface: 3-wire 9-bit SPI, all three lines on the expander.
 // ---------------------------------------------------------------------------
 #define ST7701_PIN_CS   -1
 #define ST7701_PIN_SCK  -1
 #define ST7701_PIN_SDA  -1
-#define ST7701_TCA_CS   -1   // or a TCA9554 bit index
-#define ST7701_TCA_SCK  -1
-#define ST7701_TCA_SDA  -1
+#define ST7701_TCA_CS   TCA_BIT_LCD_CS
+#define ST7701_TCA_SCK  TCA_BIT_LCD_SCL
+#define ST7701_TCA_SDA  TCA_BIT_LCD_SDA
 
 // ---------------------------------------------------------------------------
-// ST7701 initialisation sequence.                 cite: ____________________
+// Sensor ring wiring (PLAN_2 sec.6).
 //
-// Transcribe byte for byte from the demo.  Format, one command per row:
-//     { cmd, delay_ms, arg_count, { args... } }
-// A delay_ms of 0 means no wait.  Do not "clean up" or reorder the vendor
-// sequence: the ST7701 bank-switches (0xFF selects the command bank) and the
-// magic values are panel-module specific.
+// The plan assumed spare TCA9554 bits would drive a 16-channel mux's four
+// select lines plus two enables.  They do not exist: exactly ONE expander bit
+// (EXIO4) is free, and the only free GPIOs on the whole board are IO19 and IO20
+// (the native-USB pins, free because flashing goes through the CH343P port) and
+// IO0 (BOOT, with an external pull-up).
+//
+// So three digital lines, total.  Two wirings fit:
+//
+//  RING_ADC_MUX4051 (default) -- three CD74HC4051 8:1 muxes sharing S0..S2,
+//      each feeding its own ADS1115 single-ended input:
+//          mux A -> AIN0, zones 0..7
+//          mux B -> AIN1, zones 8..15
+//          mux C -> AIN2, zones 16..19  (4 of 8 used)
+//      24 channels from 3 select lines and one ADC.  Uses the parts the plan
+//      already specified.
+//
+//  RING_ADC_ADS7128 -- two ADS7128 12-channel I2C ADCs, no select lines at all.
+//      Cleanest if you would rather not spend IO19/IO20.  Not implemented here;
+//      swap the reader in bh_sensor_ring.cpp.
+// ---------------------------------------------------------------------------
+#define RING_ADC_MUX4051   0
+#define RING_ADC_ADS7128   1
+#ifndef RING_ADC_MODE
+#define RING_ADC_MODE      RING_ADC_MUX4051
+#endif
+
+// Shared 4051 select lines.  Negative means "expander bit"; encode as
+// -(bit + 1) so that bit 4 is -5.  Positive values are plain GPIOs.
+#define RING_SEL0_GPIO     19
+#define RING_SEL1_GPIO     20
+#define RING_SEL2_TCA      TCA_BIT_SPARE
+
+#define ADS1115_ADDR       0x48
+
+// ---------------------------------------------------------------------------
+// ST7701 initialisation sequence
 // ---------------------------------------------------------------------------
 typedef struct {
     uint8_t cmd;
@@ -180,10 +224,48 @@ typedef struct {
     uint8_t args[16];
 } st7701_cmd_t;
 
+// Generated by tools/st7701_convert.py from
+//   /tmp/agfx/src/display/Arduino_RGB_Display.h
+// (Arduino_GFX st7701_type1_init_operations -- the table the vendor BSP and
+//  the known-working CMS-LCD build both use for this panel.)
+// 36 commands, widest argument list 16 bytes.  Do not reorder or 'tidy':
+// 0xFF selects the ST7701's command bank, so the ordering is load-bearing.
 static const st7701_cmd_t ST7701_INIT_SEQ[] = {
-    // ---- PLACEHOLDER: replace wholesale with the vendor sequence ----------
-    { 0xFF, 0,   5, { 0x77, 0x01, 0x00, 0x00, 0x10 } },  // command bank select
-    { 0x11, 120, 0, { 0 } },                             // sleep out
-    { 0x29, 20,  0, { 0 } },                             // display on
+    { 0xFF,   0,  5, { 0x77, 0x01, 0x00, 0x00, 0x10 } },
+    { 0xC0,   0,  2, { 0x3B, 0x00 } },
+    { 0xC1,   0,  2, { 0x0D, 0x02 } },
+    { 0xC2,   0,  2, { 0x31, 0x05 } },
+    { 0xCD,   0,  1, { 0x08 } },
+    { 0xB0,   0, 16, { 0x00, 0x11, 0x18, 0x0E, 0x11, 0x06, 0x07, 0x08, 0x07, 0x22, 0x04, 0x12, 0x0F, 0xAA, 0x31, 0x18 } },
+    { 0xB1,   0, 16, { 0x00, 0x11, 0x19, 0x0E, 0x12, 0x07, 0x08, 0x08, 0x08, 0x22, 0x04, 0x11, 0x11, 0xA9, 0x32, 0x18 } },
+    { 0xFF,   0,  5, { 0x77, 0x01, 0x00, 0x00, 0x11 } },
+    { 0xB0,   0,  1, { 0x60 } },
+    { 0xB1,   0,  1, { 0x32 } },
+    { 0xB2,   0,  1, { 0x07 } },
+    { 0xB3,   0,  1, { 0x80 } },
+    { 0xB5,   0,  1, { 0x49 } },
+    { 0xB7,   0,  1, { 0x85 } },
+    { 0xB8,   0,  1, { 0x21 } },
+    { 0xC1,   0,  1, { 0x78 } },
+    { 0xC2,   0,  1, { 0x78 } },
+    { 0xE0,   0,  3, { 0x00, 0x1B, 0x02 } },
+    { 0xE1,   0, 11, { 0x08, 0xA0, 0x00, 0x00, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x44, 0x44 } },
+    { 0xE2,   0, 12, { 0x11, 0x11, 0x44, 0x44, 0xED, 0xA0, 0x00, 0x00, 0xEC, 0xA0, 0x00, 0x00 } },
+    { 0xE3,   0,  4, { 0x00, 0x00, 0x11, 0x11 } },
+    { 0xE4,   0,  2, { 0x44, 0x44 } },
+    { 0xE5,   0, 16, { 0x0A, 0xE9, 0xD8, 0xA0, 0x0C, 0xEB, 0xD8, 0xA0, 0x0E, 0xED, 0xD8, 0xA0, 0x10, 0xEF, 0xD8, 0xA0 } },
+    { 0xE6,   0,  4, { 0x00, 0x00, 0x11, 0x11 } },
+    { 0xE7,   0,  2, { 0x44, 0x44 } },
+    { 0xE8,   0, 16, { 0x09, 0xE8, 0xD8, 0xA0, 0x0B, 0xEA, 0xD8, 0xA0, 0x0D, 0xEC, 0xD8, 0xA0, 0x0F, 0xEE, 0xD8, 0xA0 } },
+    { 0xEB,   0,  7, { 0x02, 0x00, 0xE4, 0xE4, 0x88, 0x00, 0x40 } },
+    { 0xEC,   0,  2, { 0x3C, 0x00 } },
+    { 0xED,   0, 16, { 0xAB, 0x89, 0x76, 0x54, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x20, 0x45, 0x67, 0x98, 0xBA } },
+    { 0xFF,   0,  5, { 0x77, 0x01, 0x00, 0x00, 0x13 } },
+    { 0xE5,   0,  1, { 0xE4 } },
+    { 0xFF,   0,  5, { 0x77, 0x01, 0x00, 0x00, 0x00 } },
+    { 0x21,   0,  0, { 0 } },
+    { 0x3A,   0,  1, { 0x60 } },
+    { 0x11, 120,  0, { 0 } },
+    { 0x29,   0,  0, { 0 } },
 };
 #define ST7701_INIT_SEQ_LEN (sizeof(ST7701_INIT_SEQ) / sizeof(ST7701_INIT_SEQ[0]))

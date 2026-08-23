@@ -13,15 +13,21 @@
 #include "bh_config.h"
 
 #include <Arduino.h>
+
+// One clear error instead of a dozen confusing ones.  Arduino-ESP32 2.x sits on
+// ESP-IDF 4.4, whose esp_lcd has no num_fbs, no vsync callback registration and
+// -- fatally for this design -- no esp_lcd_rgb_panel_get_frame_buffer().  Without
+// a framebuffer pointer the renderer cannot blit at all.
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR < 3
+#error "Arduino-ESP32 3.x is required (this is 2.x). PlatformIO's official \
+espressif32 platform is frozen on 2.0.x -- use the pioarduino platform URL in \
+platformio.ini, which this project already sets. If you overrode `platform`, \
+put it back."
+#endif
+
 #include <Wire.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
-
-#if __has_include(<XPowersLib.h>)
-#include <XPowersLib.h>
-#define BH_HAVE_XPOWERS 1
-static XPowersAXP2101 s_pmic;
-#endif
 
 static esp_lcd_panel_handle_t s_panel = nullptr;
 static uint16_t *s_fb[LCD_NUM_FB] = { nullptr };
@@ -43,6 +49,13 @@ static void tca_write_reg(uint8_t reg, uint8_t val)
     Wire.write(reg);
     Wire.write(val);
     Wire.endTransmission();
+}
+
+void bh_tca_input(int bit)
+{
+    if (bit < 0) return;
+    s_tca_dir |= (uint8_t)(1u << bit);
+    tca_write_reg(0x03, s_tca_dir);
 }
 
 void bh_tca_set(int bit, bool level)
@@ -81,6 +94,21 @@ static void st7701_send9(bool is_data, uint8_t value)
     st_pin(ST7701_PIN_CS, ST7701_TCA_CS, true);
 }
 
+// Hold the GT911's INT low across its RST pulse so it latches address 0x5D.
+// Both lines are expander bits, so this cannot be done from bh_touch.cpp with
+// plain GPIO calls -- and if it is skipped the controller answers at neither
+// 0x5D nor 0x14 and touch looks like a dead part.
+void bh_display_reset_touch(void)
+{
+    bh_tca_set(TCA_BIT_TP_INT, false);
+    bh_tca_set(TCA_BIT_TP_RST, false);
+    delay(20);
+    bh_tca_set(TCA_BIT_TP_RST, true);
+    delay(100);
+    bh_tca_input(TCA_BIT_TP_INT);      // release INT back to the controller
+    delay(50);
+}
+
 static void st7701_init_sequence(void)
 {
     if (ST7701_PIN_CS >= 0) pinMode(ST7701_PIN_CS, OUTPUT);
@@ -113,6 +141,7 @@ static bool IRAM_ATTR on_vsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_e
 bool bh_display_init(void)
 {
     Wire.begin(I2C_PIN_SDA, I2C_PIN_SCL, I2C_FREQ_HZ);
+    bh_display_reset_touch();          // must happen before anything probes 0x5D
     st7701_init_sequence();
 
     esp_lcd_rgb_panel_config_t cfg = {};
@@ -145,9 +174,14 @@ bool bh_display_init(void)
     cfg.pclk_gpio_num  = LCD_PIN_PCLK;
     cfg.disp_gpio_num  = LCD_PIN_DISP;
 
-    // NOTE the order: esp_lcd wants BLUE first for a 16-bit RGB565 bus.
-    // Getting this backwards is exactly the "red shows as blue" failure the
-    // sec.2 gate is there to catch.
+    // esp_lcd wants data_gpio_nums[i] = the GPIO carrying data bit i, and for
+    // RGB565 bit 0 is B0 -- so BLUE first, then green, then red.  That matches
+    // the framebuffer words bh_blit.cpp writes: (R<<11)|(G<<5)|B.
+    //
+    // Arduino_GFX uses a different, byte-swapped order here (g3,g4,g5,r0..r4,
+    // b0..b4,g0,g1,g2) because its framebuffer holds byte-swapped RGB565.  If
+    // the colour gate shows a byte-swap pattern rather than a clean R/B swap,
+    // that ordering is the thing to try.
     const int pins[16] = {
         LCD_PIN_B0, LCD_PIN_B1, LCD_PIN_B2, LCD_PIN_B3, LCD_PIN_B4,
         LCD_PIN_G0, LCD_PIN_G1, LCD_PIN_G2, LCD_PIN_G3, LCD_PIN_G4, LCD_PIN_G5,
@@ -211,22 +245,21 @@ void bh_display_restart(void)
 
 void bh_display_set_backlight(uint8_t level)
 {
-#if BL_USE_AXP2101 && defined(BH_HAVE_XPOWERS)
+    // Deliberately a no-op on the 4B.  GPIO4's AP3032 driver is enabled by its
+    // own pull and the panel lights on power-up; driving the pin at all has
+    // been observed to leave the screen dark, and the vendor's own working
+    // example never touches it.  The AXP2101 needs no rail sequencing here
+    // either.  See the note in board_config.h.
+    //
+    // The screensaver fade therefore runs entirely on the software gain over
+    // the LUT, which is the better-looking half of the plan's two mechanisms
+    // anyway: the hole materialises out of black rather than the panel dimming.
+#if BL_ALLOW_DRIVE
     static bool inited = false;
-    if (!inited) {
-        s_pmic.begin(Wire, AXP2101_ADDR, I2C_PIN_SDA, I2C_PIN_SCL);
-        inited = true;
-    }
-    if (level == 0) {
-        s_pmic.disableDLDO1();
-        return;
-    }
-    const int mv = BL_AXP_RAIL_MV_MIN +
-                   ((BL_AXP_RAIL_MV_MAX - BL_AXP_RAIL_MV_MIN) * level) / 255;
-    s_pmic.setDLDO1Voltage(mv);
-    s_pmic.enableDLDO1();
+    if (!inited) { pinMode(BL_PIN, OUTPUT); inited = true; }
+    digitalWrite(BL_PIN, level ? HIGH : LOW);
 #else
-    (void)level;   // no PMIC library present; backlight stays at its default
+    (void)level;
 #endif
 }
 

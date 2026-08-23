@@ -56,48 +56,48 @@ static inline float zone_angle(int i) { return TWO_PI_F * (float)i / RING_ZONES;
 // Hardware reader: CD74HC4067 mux -> ADS1115
 // ---------------------------------------------------------------------------
 
-#define ADS1115_ADDR_A 0x48
-#define ADS1115_ADDR_B 0x49
+// Three CD74HC4051 8:1 muxes share S0..S2 and each feed one ADS1115
+// single-ended input.  This is not the 16:1 mux the plan assumed: that needed
+// six spare TCA9554 bits and only ONE is free (EXIO4).  Three shared select
+// lines -- IO19, IO20 and EXIO4 -- are all this board has, so the fan-out moves
+// from the select lines to the ADC inputs.  See board_config.h.
 
-static void mux_select(int ch)
+static void mux_select(int sel)
 {
-    // Select lines live on spare TCA9554 bits; enables pick which mux answers.
-    bh_tca_set(TCA_BIT_MUX_S0, (ch >> 0) & 1);
-    bh_tca_set(TCA_BIT_MUX_S1, (ch >> 1) & 1);
-    bh_tca_set(TCA_BIT_MUX_S2, (ch >> 2) & 1);
-    bh_tca_set(TCA_BIT_MUX_S3, (ch >> 3) & 1);
-    bh_tca_set(TCA_BIT_MUX_EN_A, ch < 16);
-    bh_tca_set(TCA_BIT_MUX_EN_B, ch >= 16);
+    digitalWrite(RING_SEL0_GPIO, (sel >> 0) & 1);
+    digitalWrite(RING_SEL1_GPIO, (sel >> 1) & 1);
+    bh_tca_set(RING_SEL2_TCA, ((sel >> 2) & 1) != 0);
 }
 
-static bool ads_read_mv(uint8_t addr, float *mv)
+static bool ads_read_mv(uint8_t chan, float *mv)
 {
-    // Single-shot, AIN0 single-ended, +-4.096 V PGA, 128 SPS.
-    // The +-4.096 range matters: a dark cell pulls the node to ~3.1 V and
-    // +-2.048 would clip it flat.
-    const uint16_t cfg = 0x8000 | 0x4000 | 0x0200 | 0x0100 | 0x0080 | 0x0003;
-    Wire.beginTransmission(addr);
+    // Single-shot, single-ended AINchan, +-4.096 V PGA, 128 SPS.
+    // The +-4.096 range matters: a dark cell pulls the divider node to ~3.1 V
+    // and +-2.048 would clip it flat.
+    const uint16_t mux = (uint16_t)(0x4000 + ((chan & 3) << 12));   // 100..111
+    const uint16_t cfg = (uint16_t)(0x8000 | mux | 0x0200 | 0x0100 | 0x0080 | 0x0003);
+    Wire.beginTransmission(ADS1115_ADDR);
     Wire.write(0x01);
-    Wire.write(cfg >> 8);
-    Wire.write(cfg & 0xFF);
+    Wire.write((uint8_t)(cfg >> 8));
+    Wire.write((uint8_t)(cfg & 0xFF));
     if (Wire.endTransmission() != 0) return false;
 
     delay(9);   // 128 SPS -> 7.8 ms conversion
 
-    Wire.beginTransmission(addr);
+    Wire.beginTransmission(ADS1115_ADDR);
     Wire.write(0x00);
     if (Wire.endTransmission() != 0) return false;
-    if (Wire.requestFrom((int)addr, 2) != 2) return false;
+    if (Wire.requestFrom((int)ADS1115_ADDR, 2) != 2) return false;
     const int16_t raw = (int16_t)((Wire.read() << 8) | Wire.read());
     *mv = (float)raw * 4096.0f / 32768.0f;
     return true;
 }
 
-static bool hw_read_zone(float *mv_out, int ch)
+static bool hw_read_zone(float *mv_out, int zone)
 {
-    mux_select(ch);
-    delayMicroseconds(200);          // mux settle into the 100 nF reservoir
-    return ads_read_mv(ch < 16 ? ADS1115_ADDR_A : ADS1115_ADDR_B, mv_out);
+    mux_select(zone & 7);            // which of the eight mux inputs
+    delayMicroseconds(200);          // settle into the 100 nF reservoir
+    return ads_read_mv((uint8_t)(zone >> 3), mv_out);   // which mux / ADC input
 }
 
 // ---------------------------------------------------------------------------
@@ -130,6 +130,9 @@ void bh_ring_init(bh_zone_reader_t reader)
     }
     s_reader = reader;
     s_baseline_primed = false;
+
+    pinMode(RING_SEL0_GPIO, OUTPUT);
+    pinMode(RING_SEL1_GPIO, OUTPUT);
     bh_ring_load_calibration();
 }
 

@@ -24,10 +24,13 @@ no divide, no square root.
 | Offline pipeline (baker, preview, acceptance harness) | **complete and validated** |
 | Firmware render / blit / feed core | **complete, cross-validated against the preview** |
 | Panel, touch, sensor, screensaver drivers | **complete, not yet run on hardware** |
-| `src/board_config.h` pin map and ST7701 init | **placeholders — you must fill these in** |
+| `src/board_config.h` pin map and ST7701 init | **filled in from a verified working build** |
 
-Nothing has been flashed yet. The build deliberately refuses to compile until
-the board configuration is transcribed from the vendor demo (see below).
+Nothing has been flashed yet. The pin map, timings and expander bit assignments
+now come from a build known working on this exact board
+(`kdharrigan/CMS-LCD`) — see [`docs/WAVESHARE_ESP32S3_TOUCH_LCD_4B.md`](docs/WAVESHARE_ESP32S3_TOUCH_LCD_4B.md).
+The colour gate still runs first by default; verify it before enabling the
+renderer.
 
 ---
 
@@ -314,6 +317,27 @@ design did not survive contact with the data.
    handedness of the orbital velocity, so the beaming asymmetry flips. Neither
    is the starfield. At 463 KB against a 16 MB flash the saving was not worth a
    per-pixel `g` recomputation.
+
+7. **The backlight is not driven at all, and the fade is software-only.**
+   The plan has the Phase 5 fade ramp both the AXP2101 backlight rail and a
+   software gain. On the 4B the backlight is GPIO4 behind an AP3032 that is
+   enabled by its own pull, and *driving that pin has been observed to leave the
+   screen dark* — Waveshare's own working example never touches it, and the PMU
+   needs no rail sequencing on this board either. So `bh_display_set_backlight()`
+   is a no-op unless you set `BL_ALLOW_DRIVE`, and the fade runs entirely on the
+   LUT gain. No real loss: the plan itself notes the hole materialising out of
+   black looks better than dimming the panel.
+
+8. **The sensor ring cannot use the mux wiring §6 specifies.**
+   §6 drives a 16-channel mux's four select lines plus two enables from "spare
+   TCA9554 bits". There is exactly **one** spare expander bit (EXIO4) — the
+   other seven are the ST7701's CS/SDA/SCL, the LCD reset, the GT911's reset and
+   INT, and the speaker amp — and the only free GPIOs on the whole board are
+   IO19, IO20 and IO0. Three digital lines total. The default wiring is
+   therefore three CD74HC4051 8:1 muxes sharing S0..S2, each feeding one ADS1115
+   single-ended input (24 channels, 20 used). §6's own alternative — two
+   ADS7128 12-channel I²C ADCs, no select lines at all — also fits and is
+   documented in `board_config.h`.
 
 Bugs found and fixed during validation, kept here because they are the kind that
 survive review: the shading ramp was built over `max(g·Tn)` while the index
