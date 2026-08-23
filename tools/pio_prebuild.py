@@ -10,6 +10,7 @@ NOTE: PlatformIO runs extra_scripts through SCons' exec(), so `__file__` is NOT
 defined in this file's namespace.  Paths must come from the injected `env`.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -19,8 +20,13 @@ ROOT = env.subst("$PROJECT_DIR")  # noqa: F821
 ASSETS = os.path.join(ROOT, 'assets')
 GEN = os.path.join(ROOT, 'src', 'bh_assets_data.cpp')
 BIN2HEADER = os.path.join(ROOT, 'tools', 'bin2header.py')
+# Kept in step with tools/bin2header.py's BLOBS list -- checked at run time
+# below rather than trusted, because forgetting to add a new asset here is
+# exactly how you get a link error about an undefined symbol whose data is
+# sitting on disk.
 BINS = ['bh_ray.bin', 'bh_sky.bin', 'bh_turb.bin',
-        'bh_ramp.bin', 'bh_traj.bin', 'bh_screen.bin']
+        'bh_ramp.bin', 'bh_traj.bin', 'bh_screen.bin',
+        'bh_snd.bin', 'bh_snd_front.bin', 'bh_snd_ramp.bin']
 
 
 def check_click_version():
@@ -66,14 +72,43 @@ def newest(paths):
                default=0.0)
 
 
+def expected_symbols():
+    """Read the authoritative blob list straight out of bin2header.py.
+
+    Deriving it rather than duplicating it means a new asset cannot be added
+    there and forgotten here.
+    """
+    try:
+        src = open(BIN2HEADER).read()
+    except OSError:
+        return []
+    body = src[src.index('BLOBS = ['):src.index(']', src.index('BLOBS = ['))]
+    return re.findall(r"'([^']+\.bin)',\s*'([^']+)'", body)
+
+
 missing = [b for b in BINS if not os.path.exists(os.path.join(ASSETS, b))]
 if missing:
     print("ERROR: missing baked assets: %s" % ', '.join(missing))
     print("       run: %s tools/generate_lut.py" % os.path.basename(sys.executable))
     env.Exit(1)  # noqa: F821
 
-src_time = newest([os.path.join(ASSETS, b) for b in BINS])
-if not os.path.exists(GEN) or os.path.getmtime(GEN) < src_time:
+# The generator itself counts as a source: when bin2header.py learns about a
+# new blob, an "up to date" .cpp is stale even though no .bin changed.
+src_time = newest([os.path.join(ASSETS, b) for b in BINS] + [BIN2HEADER])
+
+# And verify by content, not just by timestamp -- mtimes survive git checkouts
+# and rebases in ways that do not reflect what is actually in the file.
+missing = []
+if os.path.exists(GEN):
+    gen_src = open(GEN, errors='ignore').read()
+    for _binname, sym in expected_symbols():
+        if ('bh_%s_data' % sym) not in gen_src:
+            missing.append(sym)
+
+if missing:
+    print("bh: src/bh_assets_data.cpp is missing %s -- regenerating"
+          % ', '.join(missing))
+if not os.path.exists(GEN) or os.path.getmtime(GEN) < src_time or missing:
     print("bh: regenerating src/bh_assets_data.cpp from assets/*.bin")
     # sys.executable is PlatformIO's own venv interpreter; bin2header.py is
     # pure stdlib, so it does not matter which Python runs it.
