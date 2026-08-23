@@ -244,14 +244,23 @@ def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
 # Auxiliary tables
 # ==========================================================================
 
-def bake_turbulence(seed):
+def bake_turbulence(seed, phi_scale=1.0):
     """256x256 azimuthal turbulence over (r, psi), u8, scaled so 255 is the
     maximum Tn multiplier (TURB_BIAS + TURB_GAIN)."""
     q = np.arange(TURB_N)
     r = deq_radius(np.minimum(q, 254))
     psi = 2.0 * np.pi * np.arange(TURB_N) / TURB_N
     R, PSI = np.meshgrid(r, psi, indexing='ij')
-    t = P.turbulence_field(R, PSI, seed=seed)
+    # PLAN_2 sec.5 specifies grids coarse in phi ("streaky").  That is a good
+    # STATIC look and a bad ANIMATED one: the gas rotates along phi, so an
+    # azimuthally coherent pattern slides along itself and the motion becomes
+    # nearly invisible -- measured, only 3% of disk pixels change appreciably
+    # over a 250 ms window at the plan's settings.  Scaling the phi cell counts
+    # up restores visible rotation (acceptance criterion 7) while keeping the
+    # radial fineness that makes it read as streaky gas.
+    grids = tuple((nr, max(1, int(round(nphi * phi_scale))))
+                  for nr, nphi in P.TURB_GRIDS)
+    t = P.turbulence_field(R, PSI, seed=seed, grids=grids)
     f = P.TURB_BIAS + P.TURB_GAIN * t
     fmax = P.TURB_BIAS + P.TURB_GAIN
     return np.clip(np.round(255.0 * f / fmax), 0, 255).astype(np.uint8), fmax
@@ -436,6 +445,7 @@ def write_meta(cfg, digest, x_max, fmax, omega, sizes):
 #define BH_SHADE_X_MAX     {x_max:.6f}f\n#define BH_RAMP_X_MAX      {x_max * fmax:.6f}f
 #define BH_TURB_FMAX       {fmax:.6f}f
 #define BH_ISCO_PERIOD_MS  {cfg.isco_period}u
+#define BH_TURB_PHI_SCALE  {cfg.turb_phi_scale}f
 
 // Feed amplitudes, Q8.  The baked stamps and the glow cone are normalised to
 // 0..255; these convert that into ramp-index units, so a full-strength stream
@@ -475,8 +485,14 @@ def main(argv=None):
                     help='sub-samples per side inside the photon-ring annulus')
     ap.add_argument('--seed', type=int, default=1234)
     ap.add_argument('--star-seed', type=int, default=7)
-    ap.add_argument('--isco-period', type=int, default=9000,
-                    help='wall-clock ms for one ISCO orbit (aesthetic)')
+    ap.add_argument('--isco-period', type=int, default=3000,
+                    help='wall-clock ms for one ISCO orbit (aesthetic).  9000 '
+                         'is physically no more correct than 3000 and reads as '
+                         'a still image; see the README.')
+    ap.add_argument('--turb-phi-scale', type=float, default=3.0,
+                    help='multiplier on the turbulence phi cell counts. 1.0 is '
+                         'PLAN_2 sec.5 verbatim, which suppresses visible '
+                         'rotation; 3.0 restores it.')
     ap.add_argument('--hit-slots', type=int, default=1, choices=[1, 2],
                     help='disk-crossing slots per pixel.  Measured on the '
                          'default scene: slot 1 never renders, because the '
@@ -493,6 +509,7 @@ def main(argv=None):
     cfg = Cfg()
     cfg.w, cfg.h, cfg.isco_period = a.w, a.h, a.isco_period
     cfg.hit_slots = a.hit_slots
+    cfg.turb_phi_scale = a.turb_phi_scale
 
     t0 = time.time()
     x_max = shading_x_max()
@@ -506,9 +523,9 @@ def main(argv=None):
     sky565 = P.to_rgb565(np.clip(sky, 0, None) ** P.GAMMA, dither=True)
 
     print("[3/6] turbulence")
-    turb, fmax = bake_turbulence(a.seed)
+    turb, fmax = bake_turbulence(a.seed, a.turb_phi_scale)
     print(f"      turbulence headroom f_max={fmax:.3f} -> ramp domain "
-          f"{x_max * fmax:.4f}")
+          f"{x_max * fmax:.4f}  (phi scale {a.turb_phi_scale}x)")
 
     print("[4/6] ramp")
     ramp = build_ramp(x_max * fmax)

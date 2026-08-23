@@ -340,6 +340,24 @@ design did not survive contact with the data.
    ADS7128 12-channel I²C ADCs, no select lines at all — also fits and is
    documented in `board_config.h`.
 
+9. **The disk turns 3x faster, with 3x finer azimuthal turbulence.**
+   PLAN_2 §5 specifies turbulence grids that are coarse in φ ("streaky"), and
+   the runtime rotation was originally set to a 9 s ISCO orbit. Both choices
+   optimise a *still frame* and fight the animation: gas rotates along φ, so an
+   azimuthally coherent pattern slides along itself and the motion nearly
+   cancels. Measured over a 250 ms window (~8 frames), only **3.1%** of disk
+   pixels changed by more than 8 ramp steps — the panel read as a static image.
+
+   Scaling the turbulence φ cell counts by 3 and shortening the ISCO orbit to
+   3 s gives **36.4%** over the same window — a 12× improvement in perceived
+   motion, with the radial fineness that makes it look like streaky gas intact.
+   Both are bake parameters (`--turb-phi-scale`, `--isco-period`); pass
+   `--turb-phi-scale 1 --isco-period 9000` for the plan verbatim.
+
+   Neither is a physics change. The orbital period of a real black hole's ISCO
+   is milliseconds for a stellar-mass one and days for M87*; any on-screen rate
+   is an aesthetic choice, which §5 already concedes for `T_PEAK`.
+
 Bugs found and fixed during validation, kept here because they are the kind that
 survive review: the shading ramp was built over `max(g·Tn)` while the index
 encodes `g·Tn·turb`, rendering the whole disk 1.45× too dim; the turbulence

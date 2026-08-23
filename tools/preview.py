@@ -248,6 +248,12 @@ def main(argv=None):
     ap.add_argument('--gain', type=float, default=1.0, help='global fade gain 0..1')
     ap.add_argument('--native', action='store_true', help='240x240, no upscale')
     ap.add_argument('--no-dither', dest='dither', action='store_false', default=True)
+    ap.add_argument('--gif', default=None,
+                    help='write an animated GIF instead of stills; implies '
+                         '--frames if not given')
+    ap.add_argument('--fps', type=float, default=12.5,
+                    help='playback rate of the GIF (the --dt spacing is what '
+                         'sets how fast the disk appears to turn)')
     ap.add_argument('--out', default='bh_preview_lut.png')
     a = ap.parse_args(argv)
 
@@ -260,6 +266,25 @@ def main(argv=None):
         print("  lobes:", lobes)
 
     from PIL import Image
+
+    if a.gif:
+        if a.frames <= 1:
+            a.frames = 48
+        imgs = []
+        for i in range(a.frames):
+            t = a.t + i * a.dt
+            packed = render_frame(assets, meta, t, lobes,
+                                  upscale=1 if a.native else 2,
+                                  gain_num=int(round(np.clip(a.gain, 0, 1) * 256)),
+                                  dither=a.dither, frame=i)
+            imgs.append(Image.fromarray(P.rgb565_to_rgb8(packed)))
+        imgs[0].save(a.gif, save_all=True, append_images=imgs[1:],
+                     duration=int(1000.0 / a.fps), loop=0, optimize=True)
+        span = a.frames * a.dt
+        print(f"  wrote {a.gif}  {a.frames} frames, {a.dt:.0f} ms apart "
+              f"({span/1000.0:.1f} s of disk time)")
+        return 0
+
     for i in range(a.frames):
         t = a.t + i * a.dt
         packed = render_frame(assets, meta, t, lobes,
