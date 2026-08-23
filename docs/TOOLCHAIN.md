@@ -142,11 +142,25 @@ and then dies generating `bootloader.bin`:
 TypeError: ParamType.get_metavar() missing 1 required positional argument: 'ctx'
 ```
 
-Pin click below 8.2 — 8.1.8 satisfies PlatformIO's `click<8.4,>=8.0.4`:
+Pin click below 8.2 — 8.1.8 satisfies PlatformIO's `click<8.4,>=8.0.4`.
+
+**Pin it in whichever interpreter actually runs PlatformIO**, and note that is
+not always the one you typed. A VS Code build task runs
+`~/.platformio/penv/Scripts/platformio.exe`, which uses **penv's** click no
+matter what you installed elsewhere. The traceback tells you which: look at the
+path of the `click/decorators.py` frame.
 
 ```powershell
+# for `py -3.12 -m platformio ...`
 py -3.12 -m pip install "click<8.2"
+
+# for the VS Code build task / platformio.exe
+& "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m pip install "click<8.2"
 ```
+
+Doing both is harmless and saves guessing. `tools/pio_prebuild.py` checks this
+at the start of every build and prints the exact command for the interpreter in
+use, so you should not have to work it out from a traceback again.
 
 On Linux/macOS the same thing:
 

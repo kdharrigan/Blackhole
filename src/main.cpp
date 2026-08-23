@@ -36,6 +36,20 @@ void setup()
     Serial.printf("  panel %dx%d  ISCO period %u ms\n",
                   BH_PANEL_W, BH_PANEL_H, BH_ISCO_PERIOD_MS);
 
+    // The PlatformIO banner reports the stock esp32-s3-devkitc-1 manifest
+    // ("8 MB QD, No PSRAM"), not this board -- the qio_opi override is what
+    // actually counts.  Check the real thing: two 450 KB framebuffers live in
+    // PSRAM, so without it nothing downstream can work.
+    const size_t psram = ESP.getPsramSize();
+    Serial.printf("  PSRAM %u B  flash %u B\n",
+                  (unsigned)psram, (unsigned)ESP.getFlashChipSize());
+    if (psram < 4u * 1024 * 1024) {
+        Serial.println("FATAL: no usable PSRAM. Check that platformio.ini still has");
+        Serial.println("       board_build.arduino.memory_type = qio_opi");
+        Serial.println("       and -DBOARD_HAS_PSRAM in build_flags.");
+        for (;;) delay(1000);
+    }
+
     if (!bh_display_init()) {
         Serial.println("display init failed -- check board_config.h");
         for (;;) delay(1000);

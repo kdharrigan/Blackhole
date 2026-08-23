@@ -3,6 +3,7 @@
 // workstation; they are never compiled into firmware.
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -29,3 +30,5 @@ void pinMode(int, int);
 void digitalWrite(int, int);
 int digitalRead(int);
 unsigned long getCpuFrequencyMhz();
+struct EspClass { size_t getPsramSize(); size_t getFlashChipSize(); };
+extern EspClass ESP;

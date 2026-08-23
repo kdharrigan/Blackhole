@@ -23,6 +23,44 @@ BINS = ['bh_ray.bin', 'bh_sky.bin', 'bh_turb.bin',
         'bh_ramp.bin', 'bh_traj.bin', 'bh_screen.bin']
 
 
+def check_click_version():
+    """esptool 5.x calls click's ParamType.get_metavar() the pre-8.2 way.
+
+    click 8.2 added a required `ctx` argument, so with click >= 8.2 the build
+    compiles absolutely everything and then dies generating bootloader.bin with
+
+        TypeError: ParamType.get_metavar() missing 1 required positional
+                   argument: 'ctx'
+
+    -- a traceback deep inside esptool that says nothing about the real cause.
+    This runs in the same interpreter that will run esptool, so it catches the
+    mismatch here and says what to do about it.
+    """
+    try:
+        import click
+    except ImportError:
+        return
+    ver = getattr(click, '__version__', '0')
+    try:
+        parts = tuple(int(x) for x in ver.split('.')[:2])
+    except ValueError:
+        return
+    if parts >= (8, 2):
+        print("")
+        print("=" * 72)
+        print("bh: click %s is too new for the bundled esptool." % ver)
+        print("    The build will compile everything and then fail at")
+        print("    bootloader.bin with a get_metavar() TypeError.")
+        print("")
+        print("    Fix (8.1.8 still satisfies PlatformIO's click<8.4,>=8.0.4):")
+        print("      \"%s\" -m pip install \"click<8.2\"" % sys.executable)
+        print("=" * 72)
+        print("")
+
+
+check_click_version()
+
+
 def newest(paths):
     return max((os.path.getmtime(p) for p in paths if os.path.exists(p)),
                default=0.0)
