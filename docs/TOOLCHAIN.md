@@ -84,15 +84,40 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.platformio\penv"
 Remove-Item -Recurse -Force "$env:USERPROFILE\.platformio\platforms\*espressif32*" -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "$env:USERPROFILE\.platformio\packages\tool-esp_install*" -ErrorAction SilentlyContinue
 
-# 2. Restart VS Code.  The PlatformIO extension detects the missing Core and
-#    reinstalls it automatically ("PlatformIO Core Installer" in the status bar).
+# 2. Point the extension at 3.12 BEFORE restarting, or it rebuilds on whatever
+#    `py` resolves to.  VS Code -> Ctrl+Shift+P -> "Preferences: Open User
+#    Settings (JSON)" -> add (note the doubled backslashes, JSON needs them):
+#
+#      "platformio-ide.customPyPath": "C:\\Users\\you\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
+#
+#    Find that path with:  py -3.12 -c "import sys; print(sys.executable)"
+
+# 3. Restart VS Code.  The extension detects the missing Core and reinstalls it
+#    ("PlatformIO Core Installer" in the status bar).
 ```
 
-If you do not use the VS Code extension, install Core against your system
-Python instead:
+### Or skip penv and the extension entirely
+
+PlatformIO Core is just a Python package. Installing it directly into a chosen
+interpreter removes both the virtualenv and the VS Code extension as variables,
+which is the quickest way to find out which of them is actually broken:
 
 ```powershell
-py -m pip install -U platformio
+py -3.12 -m pip install -U platformio
+py -3.12 -m platformio run -e waveshare-4b
+py -3.12 -m platformio run -e waveshare-4b -t upload
+py -3.12 -m platformio device monitor -b 115200
+```
+
+`py -3.12 -m` is unambiguous in a way that `py`, `python` and `platformio.exe`
+are not. If the build succeeds this way but fails in VS Code, the problem is the
+extension's interpreter, not the project.
+
+On Linux/macOS the same thing:
+
+```bash
+python3 -m pip install -U platformio
+python3 -m platformio run -e waveshare-4b
 ```
 
 Then build again. The first build re-downloads the platform and toolchain, so
