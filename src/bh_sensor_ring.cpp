@@ -53,6 +53,8 @@ static float s_syn_deg = 0.0f, s_syn_width = 22.0f, s_syn_amp = 0.0f;
 // Room-light model
 static bool  s_room = false;
 static float s_room_lux = 0.0f, s_room_tilt = 0.0f, s_room_frac = 0.0f;
+static float s_room_flicker = 0.0f;
+static uint32_t s_now_ms = 0;
 
 // Deterministic per-cell sensitivity spread.  A bag of GL5528s runs about 2:1
 // unit to unit, which is exactly why the uniform-illumination calibration of
@@ -130,7 +132,22 @@ static bool room_read(float *mv_out, int ch)
     // a ceiling light sees nearly the same illuminance in every zone -- so this
     // produces a large AMBIENT signal and almost no direction, which is the
     // honest answer and is what the display should show.
-    float lux = s_room_lux * (1.0f + s_room_frac * cosf(th - s_room_tilt));
+    // Directional term.  cos^2 rather than cos gives a source that is clearly
+    // FROM one side rather than a gentle gradient across the whole ring.
+    float c = cosf(th - s_room_tilt);
+    if (c < 0.0f) c = 0.0f;
+    float lux = s_room_lux * (1.0f + s_room_frac * c * c);
+
+    // Slow modulation.  A steady light stops feeding by design -- the trigger
+    // is on the derivative against a ~2 min baseline -- so a genuinely constant
+    // source would throw one stream and then nothing forever.  Real rooms are
+    // not constant: people move, fixtures flicker, daylight shifts.  This makes
+    // the simulation behave like one, and keeps streams recurring.
+    if (s_room_flicker > 0.0f) {
+        const float t = (float)s_now_ms * 0.001f;
+        const float m = sinf(t * 0.75f) * 0.6f + sinf(t * 0.23f) * 0.4f;
+        lux *= (1.0f + s_room_flicker * m);
+    }
     lux *= cell_gain(ch);
     *mv_out = lux_to_mv(lux);
     return true;
@@ -169,13 +186,15 @@ void bh_ring_init(bh_zone_reader_t reader)
     bh_ring_load_calibration();
 }
 
-void bh_ring_use_room_light(float lux, float tilt_deg, float tilt_frac)
+void bh_ring_use_room_light(float lux, float tilt_deg, float tilt_frac,
+                            float flicker)
 {
     s_room = true;
     s_synthetic = true;
     s_room_lux = lux;
     s_room_tilt = tilt_deg * (float)DEG_TO_RAD;
     s_room_frac = tilt_frac;
+    s_room_flicker = flicker;
 }
 
 void bh_ring_use_synthetic(float lamp_deg, float width_deg, float amplitude)
@@ -322,6 +341,7 @@ static void reconstruct(uint32_t now_ms, float frame_mean_luminance)
 
 bool bh_ring_tick(uint32_t now_ms, float frame_mean_luminance)
 {
+    s_now_ms = now_ms;
     float mv;
     bool ok;
     if (s_room)           ok = room_read(&mv, s_channel);

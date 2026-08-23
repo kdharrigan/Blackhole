@@ -35,8 +35,12 @@ void bh_ring_use_synthetic(float lamp_deg, float width_deg, float amplitude);
 // fixture), and the 2:1 unit-to-unit spread a bag of GL5528s actually has.
 //   lux        overhead illuminance
 //   tilt_deg   bezel direction of the brighter side
-//   tilt_frac  how much brighter, 0..1
-void bh_ring_use_room_light(float lux, float tilt_deg, float tilt_frac);
+//   tilt_frac  how much brighter that side is
+//   flicker    slow modulation depth 0..1.  A perfectly steady source throws
+//              one stream and then nothing, because events fire on the
+//              derivative; real rooms are never steady.
+void bh_ring_use_room_light(float lux, float tilt_deg, float tilt_frac,
+                            float flicker);
 
 // 0..256 gain the renderer applies to the disk: the ambient channel driving
 // the accretion rate, as PLAN_2 sec.6 specifies.

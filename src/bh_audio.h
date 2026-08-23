@@ -26,6 +26,9 @@ typedef struct {
     bool  onset;          // true on the frame a transient was detected
     float onset_level;    // 0..1 strength of the most recent transient
     bool  active;         // false when no codec answered: reports silence
+    int16_t raw_peak;     // largest |sample| in the last block.  0 with an
+                          // active codec means I2S is delivering nothing --
+                          // a wiring or clock problem, not a gate problem.
 } bh_audio_state_t;
 
 // Returns false if no codec ACKed; the module then reports silence rather than

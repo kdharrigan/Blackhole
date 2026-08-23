@@ -128,7 +128,11 @@ static void draw(uint32_t now)
     // The screensaver fade and the ambient-driven accretion rate multiply into
     // the one software gain the renderer already applies, so lighting the room
     // brighter costs nothing per pixel -- it just moves an existing multiply.
-    s_frame.fade_q8 = (uint16_t)((fade_gain(now) * bh_ring_accretion_q8()) >> 8);
+    // Keep the fade separately: it is the only one the acoustic layer should
+    // follow.  Scaling sound by the accretion rate would make a dim room mute
+    // the microphone, which is nonsense.
+    const uint16_t fade = fade_gain(now);
+    s_frame.fade_q8 = (uint16_t)((fade * bh_ring_accretion_q8()) >> 8);
     bh_render_phase(&s_frame, s_anim_ms);
 
     // Sensor ring: one channel at a time, rate-limited so a full sweep takes
@@ -154,8 +158,7 @@ static void draw(uint32_t now)
 #if BH_ACOUSTIC
     bh_audio_tick(now);
     uint16_t snd_gain = bh_audio_gain(now);
-    if (s_frame.fade_q8 != 256)
-        snd_gain = (uint16_t)((snd_gain * s_frame.fade_q8) >> 8);
+    if (fade != 256) snd_gain = (uint16_t)((snd_gain * fade) >> 8);
     bh_render_acoustic(s_anim_ms, snd_gain);
 #endif
 

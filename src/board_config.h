@@ -252,6 +252,30 @@ static const codec_reg_t ES8311_ADC_INIT[] = {
 };
 #define ES8311_ADC_INIT_LEN (sizeof(ES8311_ADC_INIT) / sizeof(ES8311_ADC_INIT[0]))
 
+// ES7210 4-channel microphone ADC.  The boot I2C scan on this board answers at
+// 0x40, and the board guide lists the ES7210 as the mic path (the ES8311 is the
+// speaker codec), so this is tried FIRST and the ES8311 is the fallback.
+//
+// Same caveat as the ST7701 table before it was verified: this is the standard
+// init for the part, not transcribed from the Waveshare demo.  If the mic reads
+// silence, check it against the demo before anything else.
+static const codec_reg_t ES7210_MIC_INIT[] = {
+    { 0x00, 0xFF }, { 0x00, 0x41 },                 // reset, then out of reset
+    { 0x01, 0x1F },                                 // clock on
+    { 0x06, 0x00 }, { 0x07, 0x20 }, { 0x08, 0x10 },
+    { 0x09, 0x30 }, { 0x0A, 0x30 }, { 0x0B, 0x00 },
+    { 0x02, 0xC1 }, { 0x04, 0x01 }, { 0x05, 0x00 },
+    { 0x11, 0x60 },                                 // I2S, 16-bit
+    { 0x20, 0x0A }, { 0x21, 0x0A },                 // mic 1/2 digital gain
+    { 0x22, 0x0A }, { 0x23, 0x0A },                 // mic 3/4
+    { 0x40, 0x42 }, { 0x41, 0x70 }, { 0x42, 0x70 }, // analog power
+    { 0x43, 0x1E }, { 0x44, 0x1E },                 // mic bias + PGA
+    { 0x45, 0x1E }, { 0x46, 0x1E },
+    { 0x47, 0x08 }, { 0x48, 0x08 }, { 0x49, 0x08 }, { 0x4A, 0x08 },
+    { 0x00, 0x71 }, { 0x00, 0x41 },                 // start
+};
+#define ES7210_MIC_INIT_LEN (sizeof(ES7210_MIC_INIT) / sizeof(ES7210_MIC_INIT[0]))
+
 // ---------------------------------------------------------------------------
 // ST7701 initialisation sequence
 // ---------------------------------------------------------------------------

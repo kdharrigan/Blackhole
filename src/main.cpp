@@ -39,8 +39,18 @@
 #ifndef BH_ROOM_LUX
 #define BH_ROOM_LUX 150
 #endif
+// Bezel angle of the bright side. 0 = top, clockwise, so 315 is the TOP LEFT.
 #ifndef BH_ROOM_TILT_DEG
-#define BH_ROOM_TILT_DEG 225
+#define BH_ROOM_TILT_DEG 315
+#endif
+// How much brighter that side is, in percent.
+#ifndef BH_ROOM_FRAC
+#define BH_ROOM_FRAC 85
+#endif
+// Slow modulation depth, percent.  Without it a steady light feeds once and
+// then never again -- see the note in bh_sensor_ring.cpp.
+#ifndef BH_ROOM_FLICKER
+#define BH_ROOM_FLICKER 30
 #endif
 
 // Drive the acoustic layer from a synthetic pulse rather than the microphone,
@@ -91,7 +101,9 @@ void setup()
 #if BH_ROOM_LIGHT
     // The panel lying flat under room lighting: near-uniform overhead, a weak
     // tilt toward one fixture, and the real 2:1 cell spread.
-    bh_ring_use_room_light((float)BH_ROOM_LUX, (float)BH_ROOM_TILT_DEG, 0.18f);
+    bh_ring_use_room_light((float)BH_ROOM_LUX, (float)BH_ROOM_TILT_DEG,
+                           (float)BH_ROOM_FRAC / 100.0f,
+                           (float)BH_ROOM_FLICKER / 100.0f);
 #elif BH_SYNTHETIC_RING
     // A lamp at the given bezel angle.  Amplitude 0 means no lobe at all --
     // which is why the light feed was never visible before BH_ROOM_LIGHT.

@@ -49,17 +49,31 @@ static bool codec_ack(uint8_t addr)
     return Wire.endTransmission() == 0;
 }
 
-static bool es8311_init(void)
+static bool write_regs(uint8_t addr, const codec_reg_t *regs, size_t n)
 {
-    if (!codec_ack(ES8311_ADDR)) return false;
-    for (size_t i = 0; i < ES8311_ADC_INIT_LEN; i++) {
-        Wire.beginTransmission(ES8311_ADDR);
-        Wire.write(ES8311_ADC_INIT[i].reg);
-        Wire.write(ES8311_ADC_INIT[i].val);
+    if (!codec_ack(addr)) return false;
+    for (size_t i = 0; i < n; i++) {
+        Wire.beginTransmission(addr);
+        Wire.write(regs[i].reg);
+        Wire.write(regs[i].val);
         if (Wire.endTransmission() != 0) return false;
         delayMicroseconds(200);
     }
     return true;
+}
+
+// Try the dedicated mic ADC first.  On this board the I2C scan answers at both
+// 0x40 (ES7210, four microphone channels) and 0x18 (ES8311, the speaker codec),
+// and it is the ES7210 the microphones are wired to -- talking only to the
+// ES8311 gets a working I2C transaction and silence on I2S, which is the most
+// misleading possible failure.
+static const char *codec_init(void)
+{
+    if (write_regs(ES7210_ADDR, ES7210_MIC_INIT, ES7210_MIC_INIT_LEN))
+        return "ES7210";
+    if (write_regs(ES8311_ADDR, ES8311_ADC_INIT, ES8311_ADC_INIT_LEN))
+        return "ES8311";
+    return nullptr;
 }
 
 static bool i2s_start(void)
@@ -96,12 +110,12 @@ bool bh_audio_init(void)
         return true;
     }
 
-    if (!es8311_init()) {
+    const char *codec = codec_init();
+    if (!codec) {
         // Not fatal: the black hole simply gets no sound.  Better than
         // rendering wavefronts driven by an uninitialised ADC.
-        Serial.printf("bh_audio: no ES8311 at 0x%02X -- acoustic layer will "
-                      "stay dark (check ES8311_ADC_INIT in board_config.h)\n",
-                      ES8311_ADDR);
+        Serial.printf("bh_audio: no mic codec at 0x%02X or 0x%02X -- acoustic "
+                      "layer will stay dark\n", ES7210_ADDR, ES8311_ADDR);
         return false;
     }
     if (!i2s_start()) {
@@ -109,8 +123,8 @@ bool bh_audio_init(void)
         return false;
     }
     s_st.active = true;
-    Serial.printf("bh_audio: ES8311 at 0x%02X, I2S %d Hz mono\n",
-                  ES8311_ADDR, AUDIO_SAMPLE_RATE);
+    Serial.printf("bh_audio: %s, I2S %d Hz mono on DIN=%d\n",
+                  codec, AUDIO_SAMPLE_RATE, I2S_PIN_DIN);
     return true;
 }
 
@@ -149,6 +163,12 @@ void bh_audio_tick(uint32_t now_ms)
             acc += (double)v * v;
         }
         rms = (float)sqrt(acc / (double)n);
+        int16_t pk = 0;
+        for (size_t i = 0; i < n; i++) {
+            const int16_t v = s_buf[i] < 0 ? (int16_t)-s_buf[i] : s_buf[i];
+            if (v > pk) pk = v;
+        }
+        s_st.raw_peak = pk;
     }
 
     s_st.rms = rms;
