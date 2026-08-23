@@ -1,0 +1,92 @@
+// ---------------------------------------------------------------------------
+// bh_config.h -- every tunable in one place (PLAN_2 sec.12)
+//
+// Values that describe the *baked* data (render size, disk radii, ramp domain,
+// Keplerian table) live in the generated src/bh_meta.h and must not be
+// duplicated here -- changing those means re-running tools/generate_lut.py.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include "bh_meta.h"
+
+// --- render -----------------------------------------------------------------
+
+// Split the per-frame render across both cores.  Each core owns a horizontal
+// band of the *internal SRAM* index buffer; PSRAM is never touched from two
+// cores inside a frame (Espressif documents that as a cause of permanent
+// horizontal image shift on RGB panels).  Drop to 0 if the measured speedup is
+// under 1.5x -- the join overhead is not free.
+#ifndef BH_DUAL_CORE
+#define BH_DUAL_CORE 1
+#endif
+
+// Ordered 4x4 Bayer dither on the 888->565 conversion.  Not optional: RGB565
+// contours visibly in the dark falloff around the shadow without it.
+#ifndef BH_DITHER
+#define BH_DITHER 1
+#endif
+
+// Animate the dither matrix offset per frame so the pattern does not read as
+// fixed texture.
+#ifndef BH_DITHER_ANIMATE
+#define BH_DITHER_ANIMATE 1
+#endif
+
+// Bezel entry glow (needs bh_screen.bin, 2 B/px of flash).  Compile out to
+// save 115 KB if the sensor ring is not fitted.
+#ifndef BH_FEED_GLOW
+#define BH_FEED_GLOW 1
+#endif
+
+// Below this ramp index the glow is left as sky, so a faint glow does not
+// erase the starfield behind it.
+#define BH_GLOW_MIN_INDEX 8
+
+// --- idle manager (PLAN_2 sec.5 Phase 5) ------------------------------------
+
+#define BH_IDLE_MS      60000u    // inactivity before the screensaver arms
+#define BH_FADE_IN_MS    1500u
+#define BH_FADE_OUT_MS    400u
+
+// --- sensor ring (PLAN_2 sec.6) ---------------------------------------------
+
+#define RING_ZONES        20
+#define RING_PITCH_DEG    18.0f
+#define RING_MAX_LOBES     3
+
+// Trigger on the *derivative* against a slow baseline, never on level -- a lamp
+// left on would otherwise mean an infinite stream.
+#define RING_BASELINE_TAU_MS  120000.0f
+#define RING_TRIGGER_DELTA    0.35f    // log2(R) units above baseline
+#define RING_REFRACTORY_MS    1200u    // per lobe; a torch sweep must not fire
+                                       // hundreds of events
+
+// Bias resistor and supply, for R_i = R1 * V_i / (VBIAS - V_i)
+#define RING_R1_OHMS      10000.0f
+#define RING_VBIAS_MV      3300.0f
+
+// Full 20-zone sweep period.  The CdS cells are far slower than this.
+#define RING_SWEEP_MS       200u
+
+// Feed overlay decay per frame, Q8.  248/256 gives a ~1.1 s half-life at 30 FPS.
+#define BH_OVERLAY_DECAY_Q8 248
+
+// --- panel ------------------------------------------------------------------
+
+// Suspend the radios while the screensaver runs: Wi-Fi/BLE PSRAM traffic shows
+// up as visible artifacts on an RGB panel.
+#ifndef BH_SUSPEND_RADIO
+#define BH_SUSPEND_RADIO 1
+#endif
+
+// --- diagnostics ------------------------------------------------------------
+
+#ifndef BH_HUD
+#define BH_HUD 1
+#endif
+#define BH_HUD_INTERVAL_MS 500u
+
+// Frame-time log line to serial, for the 30-minute soak (acceptance sec.9).
+#ifndef BH_FRAME_LOG
+#define BH_FRAME_LOG 0
+#endif

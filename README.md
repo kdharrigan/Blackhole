@@ -1,0 +1,366 @@
+# Black Hole Screensaver — Waveshare ESP32-S3-Touch-LCD-4B
+
+An idle-triggered, touch-dismissed screensaver that renders a gravitationally
+lensed Schwarzschild black hole with an accretion disk on a 480×480 RGB panel,
+fed by a 20-zone photoresistor ring around the bezel: shine a light at the edge
+of the screen and matter falls in from that direction.
+
+The physics is not computed on the device. Every null geodesic is traced once,
+offline, in Python, and what it hit is stored in a flash lookup table. At
+runtime the animation is about twenty integer operations per pixel — no float,
+no divide, no square root.
+
+<p align="center">
+  <img src="docs/bh_device_480.png" width="380" alt="rendered from the baked LUTs">
+  <img src="docs/bh_device_fed.png" width="380" alt="with a lamp at the upper-left bezel">
+</p>
+
+---
+
+## Status
+
+| | |
+|---|---|
+| Offline pipeline (baker, preview, acceptance harness) | **complete and validated** |
+| Firmware render / blit / feed core | **complete, cross-validated against the preview** |
+| Panel, touch, sensor, screensaver drivers | **complete, not yet run on hardware** |
+| `src/board_config.h` pin map and ST7701 init | **placeholders — you must fill these in** |
+
+Nothing has been flashed yet. The build deliberately refuses to compile until
+the board configuration is transcribed from the vendor demo (see below).
+
+---
+
+## Quick start
+
+```bash
+git clone https://github.com/kdharrigan/Blackhole.git
+cd Blackhole
+git checkout claude/waveshare-board-codegen-t5re8b
+
+python3 -m pip install -r tools/requirements.txt
+
+# Everything below runs on your laptop, no board required:
+python3 tools/test_physics.py        # geodesic integrator vs analytic results
+python3 tools/check_acceptance.py    # the acceptance criteria that are offline
+python3 tools/compare_host.py        # firmware C vs the preview, bit for bit
+python3 tools/preview.py --lamp 45   # render a frame from the baked LUTs
+```
+
+The baked LUTs are committed, so you can build firmware without re-running the
+bake. To regenerate them (≈65 s):
+
+```bash
+python3 tools/generate_lut.py
+```
+
+### Building for the board
+
+1. **Fill in `src/board_config.h`.** It ships with placeholder pins and a
+   placeholder ST7701 init sequence, and a `#error` that stops the build until
+   you set `BOARD_CONFIG_VERIFIED 1`. Transcribe the values from the
+   `ESP32-S3-Touch-LCD-4B-Demo` archive on the Waveshare wiki. The wiki page
+   itself does not publish the GPIO map or the RGB timings, and the 4.3″/7″
+   boards use a different map — copying from those gives a rolling or
+   colour-swapped panel.
+2. **Flash the unmodified vendor LVGL demo first.** That proves the toolchain,
+   USB, panel and touch before any project variable enters.
+3. `pio run -t upload` with `-DBH_BRINGUP=1` (the default) shows solid
+   red / green / blue / white / black. Confirm no roll, shimmer or horizontal
+   offset, and that red is red. *Red appearing blue means the R and B pin
+   groups are swapped.*
+4. Run the Phase 0 bench: `pio run -t upload -e bench`, and paste its output
+   into the table below.
+5. Set `-DBH_BRINGUP=0` and flash the screensaver.
+
+---
+
+## How it works
+
+### The idea
+
+Schwarzschild spacetime is static, so the ray that lands on pixel (x, y) hits
+the same disk radius and azimuth forever. `tools/generate_lut.py` traces every
+ray once and stores, per pixel of a 240×240 render grid:
+
+```c
+typedef struct { uint8_t r, phi, gain; } bh_hit_t;   // 3 B/px
+```
+
+`r` is the disk radius quantised over [3, 13] (255 = missed the disk), `phi` the
+azimuth, and `gain` the quantised shading variable `g·Tn` — the Doppler +
+gravitational redshift factor times the Novikov–Thorne temperature profile,
+scaled by the sub-pixel coverage.
+
+Per frame the renderer then does, for each pixel:
+
+```c
+ph = phi + phase[r];              // differential rotation, one u8 add
+t  = turb[r][ph];                 // gas structure, one flash read
+x  = (gain * t) >> 8;             // beaming × turbulence
+x  = (x * fade) >> 8;             // screensaver fade
+x += overlay[r>>2][ph>>1];        // sensor feed
+x += glow;                        // bezel entry glow
+```
+
+`x` indexes a 256-entry RGB888 ramp that carries the entire look: the blackbody
+colour shift with `g` (since `g³·B_{ν/g}(T) = B_ν(gT)`, the colour is just
+`ramp[g·T]`), the `g⁴` beaming intensity, the tone map, the saturation boost and
+the final gamma. 768 bytes of flash replace every float in the per-pixel path.
+
+### Memory discipline
+
+An RGB panel has no frame memory: the LCD peripheral DMAs the framebuffer out of
+PSRAM continuously, forever. That is the binding constraint, so:
+
+- The render pass writes a **240×240 byte index buffer in internal SRAM**
+  (57.6 KB, `MALLOC_CAP_INTERNAL`) — never PSRAM.
+- The blit is the **only** code that touches PSRAM, in one sequential
+  2× upscale pass, from **one core only**. Touching PSRAM from both cores during
+  a frame is a documented cause of a permanent horizontal image shift.
+- **LUTs live in flash `.rodata`**, on a different SPI bus from the octal PSRAM,
+  so a table read does not compete with scan-out. Never copy them into PSRAM.
+
+Holding a ramp *index* rather than finished RGB565 in the internal buffer is
+what lets the Bayer dither be evaluated at destination (480×480) resolution
+instead of being doubled into 2×2 blocks.
+
+### Flash budget
+
+| Asset | Size | What |
+|---|---:|---|
+| `bh_ray.bin` | 172,800 B | 240×240 × 3 B geodesic records |
+| `bh_sky.bin` | 115,200 B | lensed starfield, RGB565 |
+| `bh_screen.bin` | 115,200 B | per-pixel screen (angle, radius) for the bezel glow |
+| `bh_turb.bin` | 65,536 B | 256×256 azimuthal turbulence |
+| `bh_traj.bin` | 4,608 B | 24 stream-fan stamps |
+| `bh_ramp.bin` | 768 B | the shading ramp |
+| **total** | **463 KB** | |
+
+### The feed
+
+Twenty CdS cells at 18° pitch. The overlap between neighbours is the mechanism,
+not a defect: a lamp lights 3–5 adjacent cells and a circular-statistics
+centroid recovers the direction to **0.04°** despite the coarse pitch.
+
+Three things in `bh_sensor_ring.cpp` are load-bearing:
+
+- Processing is in the **log domain**. Illumination is multiplicative, so
+  common-mode subtraction is exact in log space and degrades with brightness in
+  linear space.
+- Events trigger on the **derivative** against a ~2 min baseline, never on
+  level. Trigger on level and a lamp left on means an infinite stream.
+- A **per-lobe refractory period**, or a torch swept across the bezel fires
+  hundreds of events.
+
+Those, plus the `k_i` self-glow subtraction, are also the three independent
+defences against the self-feed loop — the panel lighting its own sensors is
+positive feedback with real gain.
+
+Stream visuals are deposited into an overlay indexed by disk *(r, ψ)* where ψ is
+the gas label, not the physical azimuth. Differential rotation then shears the
+deposit automatically; that shear **is** the trailing arc, and there is no code
+for it.
+
+---
+
+## Validation
+
+Everything below runs without hardware.
+
+### The integrator is right
+
+`tools/test_physics.py` checks the raytracer against closed-form Schwarzschild:
+
+| Test | Result |
+|---|---|
+| Capture boundary | lands in (2.59808, 2.59908) vs `b_crit = 3√3/2 = 2.59808` — **0.04 %** |
+| Light deflection, b = 20…160 | matches `4M/b + 15πM²/4b² + 128M³/3b³` to **< 0.07 %** |
+| Beaming at the ISCO | `g` ratio exactly 3.000, `g⁴` ratio **81.0×** |
+
+### The firmware and the preview are the same renderer
+
+`tools/compare_host.py` compiles `src/bh_render.cpp`, `src/bh_blit.cpp` and
+`src/bh_feed.cpp` — the actual firmware sources, unmodified — for the host, runs
+them against the same `assets/*.bin` the device gets, and diffs the output
+against `tools/preview.py`:
+
+```
+  t=       0 ms lamp= None : exact 100.00%   max channel delta   0
+  t=    1500 ms lamp= None : exact 100.00%   max channel delta   0
+  t=    4321 ms lamp= None : exact 100.00%   max channel delta   0
+  t=       0 ms lamp= 45.0 : exact 100.00%   max channel delta   0
+  t=    2000 ms lamp=300.0 : exact 100.00%   max channel delta   0
+  t=    7777 ms lamp=137.0 : exact 100.00%   max channel delta   0
+
+PASS -- firmware renderer and preview are bit-identical
+```
+
+So "the preview matches the panel" is not an article of faith: the preview is a
+model of the code that runs on the board, and any divergence shows up here in
+seconds rather than in a photograph.
+
+### Acceptance criteria
+
+`tools/check_acceptance.py`, on the committed LUTs:
+
+| # | Criterion | Measured |
+|---|---|---|
+| 3 | Shadow apparent radius | 2.546 r_s vs b_crit 2.598 (+2.0 %, ≈½ px at 240) |
+| 4 | Photon ring | 72/72 azimuth bins populated — **continuous, not dotted** |
+| 5 | Lensed far side | 1028 disk pixels directly above the shadow |
+| 6 | Beaming | L/R gain 1.39× post-tone-map; raw g⁴ ratio 81× at ISCO |
+| 7 | Differential rotation | Ω(ISCO)/Ω(r_out) = 9.00 (Kepler: 9.02) |
+| 8 | Banding | residual 0.30 LSB dithered vs 0.82 un-dithered |
+| 11 | Feed event | peak +90 ramp steps over 7424 px |
+| 12 | Sensor centroid | worst error 0.04° over 52 lamp angles (limit 3°) |
+| 15 | Reference match | bit-identical, above |
+
+Criteria **1** (FPS), **2** (jitter), **9** (tearing / permanent shift),
+**10** (touch latency), **13** (self-feed soak) and **14** (heap drift) require
+the board.
+
+### Phase 0 measurements — *to be filled in from `-e bench`*
+
+| Measurement | Value |
+|---|---|
+| PSRAM sequential write | |
+| PSRAM random read | |
+| Flash `.rodata` random read | |
+| Internal SRAM random read | |
+| Panel refresh | |
+| Render 240×240 | |
+| Blit 240→480 | |
+| Free internal heap | |
+| Max stable pclk (then −20 %) | |
+
+---
+
+## Deviations from PLAN_2, and why
+
+These are deliberate and measured. Each one is a place where the plan's stated
+design did not survive contact with the data.
+
+1. **One hit slot, not two** (`--hit-slots`, default 1).
+   The plan allocates a second disk-crossing slot for "the far side lensed over
+   the top". Measured: slot 1 is set on 696 of 57,600 pixels and in **zero** of
+   them is slot 0 empty — and it cannot be, structurally. The baker fills slot 0
+   with the crossing *nearest the observer*, so a slot-1 hit implies a slot-0
+   hit, and an optically thick disk means slot 0 always occludes slot 1. The
+   over-the-top far side is itself a *first* crossing, so slot 0 already carries
+   it. Dropping slot 2 saves **173 KB** of flash and a branch in the hot loop.
+   Re-enable it with `--hit-slots 2` if you switch to additive compositing for a
+   semi-transparent disk, which is the only way it can contribute.
+
+2. **The sky LUT stores colour, not a panorama index.**
+   The plan's `bh_sky_t` is a `uint16` index into a star panorama. A `uint16`
+   caps the panorama at 65,536 texels — 256×256, i.e. 1.4°/texel, against the
+   0.052°/px this frame actually needs. Stars would render as ~13 px blobs.
+   Storing the lensed RGB565 colour directly costs the same 2 B/px, removes a
+   64 KB table and an indirection, and gives pixel-sharp stars. The starfield is
+   splatted through the lensing map in image space, so the photon-ring arcs and
+   the magnification come out for free.
+
+3. **Bezel angle ≠ disk azimuth.**
+   §7 writes the stream entry alignment as though the bezel angle and the disk
+   azimuth were the same quantity. That holds for a face-on disk; at the chosen
+   80° inclination the disk projects to a nearly flat ellipse and streams enter
+   at visibly the wrong place. `bh_feed.bezel_to_disk_azimuth()` maps a bezel
+   angle to the azimuth whose outer edge actually appears there. The lensing
+   then does the rest — azimuths near φ = π land at the *top* of the frame,
+   because the far side arcs over the shadow, which is exactly where a lamp at
+   the top bezel should feed.
+
+4. **Sub-pixel coverage is folded into `gain`.**
+   The plan asks for photon-ring supersampling to stop the ring rendering
+   dotted, but a LUT stores geometry, so sub-samples cannot simply be averaged.
+   Instead the baker keeps a representative (r, φ) from the dominant radius
+   cluster and multiplies `gain` by the covered fraction. Because gain is a
+   scalar this is *exact* area averaging for brightness. Result: 72/72 azimuth
+   bins of the ring populated. The cost is that a sub-pixel-wide ring is
+   correctly *dimmer* than the disk (0.55×) rather than brighter — at 240×240
+   the photon ring is below the resolution limit. If you want it to read as a
+   bright rim, the options in order of cost are: render at 320×320, or add the
+   Phase-7 bloom.
+
+5. **The bezel glow is ramp-coloured, not tinted.**
+   The reference tints the entry glow (0.72, 0.84, 1.00). The firmware's
+   single-ramp design couples colour to intensity, so on-device the glow is warm
+   rather than cool. `preview.py` models the firmware, so preview and panel still
+   agree; only the desktop reference differs. A second 512 B tint ramp would fix
+   it if it matters.
+
+6. **`BH_MIRROR_X` is not implemented, and cannot be as specified.**
+   The plan proposes halving the LUT by mirroring columns with φ negated. The
+   *geometry* is mirror-symmetric, but `gain` is not: mirroring reverses the
+   handedness of the orbital velocity, so the beaming asymmetry flips. Neither
+   is the starfield. At 463 KB against a 16 MB flash the saving was not worth a
+   per-pixel `g` recomputation.
+
+Bugs found and fixed during validation, kept here because they are the kind that
+survive review: the shading ramp was built over `max(g·Tn)` while the index
+encodes `g·Tn·turb`, rendering the whole disk 1.45× too dim; the turbulence
+field was normalised by its own sampled min/max, so the baker and the preview
+would have produced *different* textures; the trajectory stamps stored azimuths
+relative to the entry angle while the firmware read them as absolute; and the
+blit applied a *centred* dither before a *truncating* pack, biasing every
+channel down by half an LSB.
+
+---
+
+## Layout
+
+```
+platformio.ini            build config; env:bench is the Phase 0 harness
+assets/*.bin              baked LUTs (committed)
+src/
+  board_config.h          >>> pins, timings, ST7701 init -- FILL THIS IN <<<
+  bh_config.h             every tunable
+  bh_meta.h               GENERATED by generate_lut.py
+  bh_render.{h,cpp}       the per-pixel inner loop, dual-core split
+  bh_blit.{h,cpp}         2x upscale + Bayer dither into PSRAM
+  bh_display.{h,cpp}      ST7701 bring-up, esp_lcd RGB panel, colour gate
+  bh_touch.{h,cpp}        GT911
+  bh_feed.{h,cpp}         stream overlay and bezel glow
+  bh_sensor_ring.{h,cpp}  20-zone ring, calibration, reconstruction
+  bh_hud.{h,cpp}          FPS / frame time / heap
+  screensaver.{h,cpp}     idle state machine; the 4-function integration surface
+  main.cpp
+tools/
+  bh_physics.py           the reference implementation: integrator + shading
+  bh_feed.py              the feed model, shared by preview and baker
+  blackhole_preview.py    desktop raytracer (the approved look)
+  generate_lut.py         the baker
+  preview.py              renders from the exact binaries -- models the firmware
+  compare_host.py         firmware C vs preview, bit for bit
+  check_acceptance.py     the offline acceptance criteria
+  test_physics.py         integrator vs closed-form Schwarzschild
+  bin2header.py           assets/*.bin -> src/bh_assets_data.cpp
+test/
+  bench/                  Phase 0 measurement harness
+  host_render/            runs the firmware inner loop on a workstation
+```
+
+## Integration
+
+```c
+screensaver_init();                    // once, after the display is up
+screensaver_tick(millis());            // every loop
+screensaver_notify_activity();         // on real user input
+screensaver_is_active();               // to suppress your own UI
+screensaver_consumed_touch();          // swallow the dismissing touch
+```
+
+Light is never an activity signal. Only touch exits the screensaver; light feeds
+the hole, and the ambient channel drives the backlight level.
+
+## Calibration
+
+Both are mandatory and both persist in NVS:
+
+- `bh_ring_calibrate_uniform()` — the assembled ring under a genuinely uniform
+  source (a white box or diffuser, **not** a desk lamp). GL5528 unit spread is
+  2:1; without this, zone detection is meaningless, and a gradient during
+  calibration bakes a phantom directional bias in permanently.
+- `bh_ring_calibrate_selffeed()` — dark room; ramps the backlight rail and
+  records dV/dL per channel.

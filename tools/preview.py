@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""
+preview.py -- render PNGs from the exact binary LUTs the firmware runs on.
+
+This is a bit-faithful software model of src/bh_render.cpp + src/bh_blit.cpp:
+same uint8 arithmetic, same wraparound, same ramp, same Bayer dither.  If a
+frame looks wrong here it will look wrong on the panel, and vice versa -- which
+is the whole point.  Never debug the physics on-device.
+
+Usage:
+    python3 tools/preview.py                          # one frame, 480x480
+    python3 tools/preview.py --t 3000 --lamp 45       # animated + fed
+    python3 tools/preview.py --frames 8 --out anim     # anim_000.png ...
+    python3 tools/preview.py --native                 # 240x240, no upscale
+"""
+
+import argparse
+import os
+import re
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bh_physics as P
+import bh_feed as F
+
+# Below this the bezel glow is left as sky, so faint glow does not erase stars.
+GLOW_MIN_INDEX = 8
+
+# Same quantised gaussian bh_feed.cpp builds: exp(-x^2/2) sampled in
+# eighths of a sigma out to 4 sigma.
+GAUSS = np.rint(255.0 * np.exp(-0.5 * (np.arange(33) / 8.0) ** 2)).astype(np.int32)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASSETS = os.path.join(ROOT, 'assets')
+META = os.path.join(ROOT, 'src', 'bh_meta.h')
+
+
+# ==========================================================================
+# Asset loading
+# ==========================================================================
+
+def load_meta(path=META):
+    txt = open(path).read()
+    meta = {}
+    for m in re.finditer(r'^#define\s+(BH_\w+)\s+(.+?)\s*$', txt, re.M):
+        k, v = m.group(1), m.group(2).strip()
+        if v.startswith('"'):
+            meta[k] = v.strip('"')
+        else:
+            meta[k] = float(v.rstrip('uf')) if ('.' in v or 'f' in v) else int(v.rstrip('u'))
+    om = re.search(r'bh_omega_q\[256\]\s*=\s*\{(.*?)\};', txt, re.S)
+    meta['omega_q'] = np.array([int(x.strip().rstrip('u'))
+                                for x in om.group(1).replace('\n', '').split(',')
+                                if x.strip()], dtype=np.uint64)
+    assert meta['omega_q'].size == 256, meta['omega_q'].size
+    return meta
+
+
+class Assets:
+    def __init__(self, meta):
+        w, h = int(meta['BH_RENDER_W']), int(meta['BH_RENDER_H'])
+        self.meta = meta
+        self.w, self.h = w, h
+        self.ray = np.fromfile(os.path.join(ASSETS, 'bh_ray.bin'),
+                               np.uint8).reshape(h, w, int(meta['BH_RAY_STRIDE']))
+        self.sky = np.fromfile(os.path.join(ASSETS, 'bh_sky.bin'), np.uint16).reshape(h, w)
+        self.screen = np.fromfile(os.path.join(ASSETS, 'bh_screen.bin'), np.uint16).reshape(h, w)
+        n = int(meta['BH_TURB_N'])
+        self.turb = np.fromfile(os.path.join(ASSETS, 'bh_turb.bin'), np.uint8).reshape(n, n)
+        self.ramp = np.fromfile(os.path.join(ASSETS, 'bh_ramp.bin'), np.uint8).reshape(-1, 3)
+        self.traj = np.fromfile(os.path.join(ASSETS, 'bh_traj.bin'), np.uint8).reshape(
+            int(meta['BH_N_TRAJ']), int(meta['BH_TRAJ_ROWS']), 3)
+
+
+# ==========================================================================
+# Firmware model
+# ==========================================================================
+
+def phase_table(meta, t_ms):
+    """Exactly what bh_render_phase() computes: a uint32 accumulator per LUT
+    radius, of which bits 16..23 become the u8 phase, negated."""
+    acc = (np.uint64(int(t_ms)) * meta['omega_q']) & np.uint64(0xFFFFFFFF)
+    return ((-((acc >> np.uint64(16)) & np.uint64(0xFF))) & np.uint64(0xFF)).astype(np.uint8)
+
+
+def build_overlay_u8(assets, lobes, t_ms, meta):
+    """Play the baked fan stamps into the u8 overlay, exactly as the firmware
+    does (see bh_feed_deposit)."""
+    nr, npz = int(meta['BH_OVERLAY_NR']), int(meta['BH_OVERLAY_NPHI'])
+    ov = np.zeros((nr, npz), dtype=np.int32)
+    if not lobes:
+        return ov.astype(np.uint8)
+
+    n_traj = int(meta['BH_N_TRAJ'])
+    ph = phase_table(meta, t_ms)
+    # LUT radius index at the centre of each overlay row (row = r0 >> 2)
+    r0_of_row = np.minimum(np.arange(nr) * 4 + 2, 254)
+
+    for lobe in lobes:
+        ti = int(round(lobe.theta % (2 * np.pi) / (2 * np.pi) * n_traj)) % n_traj
+        stamp = assets.traj[ti]
+        for row in range(nr):
+            rel, sig, amp = int(stamp[row, 0]), int(stamp[row, 1]), int(stamp[row, 2])
+            if amp == 0:
+                continue
+            a = (int(round(amp * lobe.weight)) * int(meta['BH_FEED_GAIN_Q8'])) >> 8
+            if a <= 0:
+                continue
+            # physical azimuth -> gas label: subtract Omega*t (the phase table
+            # is already negated, so this is an add in u8 space)
+            centre_u8 = (rel + int(ph[r0_of_row[row]])) & 0xFF
+            centre = (centre_u8 >> 1) % npz          # u8 azimuth -> overlay bin
+            # mirror bh_feed.cpp exactly: 33-entry gaussian in eighths of
+            # sigma, integer span, saturating adds
+            span = min((sig * 5) // 2, npz // 2)
+            for j in range(-span, span + 1):
+                k = (abs(j) * 8) // sig
+                if k > 32:
+                    continue
+                add = (a * GAUSS[k]) >> 8
+                if not add:
+                    continue
+                idx_b = (centre + j) % npz
+                ov[row, idx_b] = min(255, ov[row, idx_b] + add)
+
+    return np.clip(ov, 0, 255).astype(np.uint8)
+
+
+def glow_tables(lobes, meta):
+    """Per-frame 256-entry angle and radius tables for the bezel entry glow."""
+    ga = np.zeros(256, dtype=np.int32)
+    gr = np.zeros(256, dtype=np.int32)
+    if not lobes:
+        return ga.astype(np.uint8), gr.astype(np.uint8)
+    ang = 2 * np.pi * np.arange(256) / 256.0
+    for lobe in lobes:
+        c = np.clip(np.cos(ang - lobe.theta), 0.0, None)
+        c2 = c * c; c4 = c2 * c2; c8 = c4 * c4
+        cone = c8 * c4 * c2                       # cos^14, as bh_feed.cpp does it
+        ga += np.rint(255.0 * cone * lobe.weight).astype(np.int32)
+    rad = np.arange(256) / 255.0 * np.sqrt(2.0)      # in half-width units
+    gr = np.rint(255.0 * np.clip((rad - 0.45) / 0.55, 0, 1) ** 2).astype(np.int32)
+    return np.clip(ga, 0, 255).astype(np.uint8), np.clip(gr, 0, 255).astype(np.uint8)
+
+
+def render_indices(assets, meta, t_ms=0, lobes=None, gain_num=256):
+    """The per-pixel inner loop, vectorised but arithmetically identical to the
+    C version: u8 adds that wrap, one 8x8->8 multiply, two shifts, one clamp.
+
+    Returns a (h, w) uint8 index buffer; 0 means "no disk, show the sky".
+    """
+    ray = assets.ray
+    ph = phase_table(meta, t_ms)
+    turb_n = int(meta['BH_TURB_N'])
+    npz = int(meta['BH_OVERLAY_NPHI'])
+
+    overlay = build_overlay_u8(assets, lobes or [], t_ms, meta)
+    ga, gr = glow_tables(lobes or [], meta)
+    have_glow = bool(lobes)
+    sa = (assets.screen >> 8).astype(np.uint8)
+    sr = (assets.screen & 0xFF).astype(np.uint8)
+
+    # Bezel entry glow, evaluated for every pixel.  It has to reach the sky
+    # pixels at the frame edge -- that is the whole point of it -- so it cannot
+    # live inside the disk-hit branch.
+    if have_glow:
+        glow = ((ga[sa].astype(np.int32) * gr[sr].astype(np.int32)) >> 8)
+        glow = (glow * int(meta['BH_GLOW_GAIN_Q8'])) >> 8
+    else:
+        glow = None
+
+    idx = np.zeros(ray.shape[:2], dtype=np.uint8)
+    for slot in range(int(meta['BH_HIT_SLOTS']) - 1, -1, -1):  # near slot last
+        r0 = ray[:, :, slot * 3 + 0]
+        phi0 = ray[:, :, slot * 3 + 1]
+        g0 = ray[:, :, slot * 3 + 2]
+        hit = r0 != int(meta['BH_R_MISS'])
+        if not hit.any():
+            continue
+
+        rq = r0[hit].astype(np.int32)
+        p = ((phi0[hit].astype(np.int32) + ph[rq].astype(np.int32)) & 0xFF)
+        t = assets.turb[np.minimum(rq, turb_n - 1), p].astype(np.int32)
+        x = (g0[hit].astype(np.int32) * t) >> 8
+        # global software gain, used for the fade-in/out (Phase 5)
+        if gain_num != 256:
+            x = (x * gain_num) >> 8
+        x = x + overlay[rq >> 2, (p >> 1) % npz].astype(np.int32)
+        if glow is not None:
+            x = x + glow[hit]
+        x = np.clip(x, 1, 255)               # >=1: a disk pixel is never "sky"
+        idx[hit] = x.astype(np.uint8)
+
+    if glow is not None:
+        # On sky pixels the glow becomes the index itself.  The threshold keeps
+        # a barely-there glow from blanking the starfield: below it the pixel
+        # stays sky and the stars survive.
+        bare = (idx == 0) & (glow >= GLOW_MIN_INDEX)
+        idx[bare] = np.clip(glow[bare], 1, 255).astype(np.uint8)
+    return idx
+
+
+def blit(assets, idx, upscale=2, dither=True, dither_offset=(0, 0)):
+    """2x upscale + ordered Bayer dither into RGB565, mirroring bh_blit.cpp.
+
+    The dither is evaluated at *destination* resolution, which is why the
+    internal buffer holds ramp indices rather than pre-quantised RGB565.
+    """
+    h, w = idx.shape
+    H, W = h * upscale, w * upscale
+    src = np.repeat(np.repeat(idx, upscale, axis=0), upscale, axis=1)
+    sky = np.repeat(np.repeat(assets.sky, upscale, axis=0), upscale, axis=1)
+
+    rgb = assets.ramp[src].astype(np.int32)                 # RGB888 from the ramp
+    yy, xx = np.mgrid[0:H, 0:W]
+    if dither:
+        b = P.BAYER4[(yy + dither_offset[1]) & 3,
+                     (xx + dither_offset[0]) & 3].astype(np.int32)
+        # positive offset before truncation -- see the note in bh_blit.cpp
+        rgb = rgb + np.stack([b >> 1, b >> 2, b >> 1], axis=-1)
+    rgb = np.clip(rgb, 0, 255).astype(np.int32)
+    out = ((rgb[:, :, 0] >> 3) << 11) | ((rgb[:, :, 1] >> 2) << 5) | (rgb[:, :, 2] >> 3)
+
+    is_sky = src == 0
+    out = np.where(is_sky, sky, out).astype(np.uint16)
+    return out
+
+
+def render_frame(assets, meta, t_ms=0, lobes=None, upscale=2, gain_num=256,
+                 dither=True, frame=0):
+    idx = render_indices(assets, meta, t_ms, lobes, gain_num)
+    off = (frame & 3, (frame * 3) & 3)      # animate the dither matrix offset
+    return blit(assets, idx, upscale, dither, off)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--t', type=float, default=0.0, help='animation time in ms')
+    ap.add_argument('--frames', type=int, default=1)
+    ap.add_argument('--dt', type=float, default=200.0, help='ms between frames')
+    ap.add_argument('--lamp', type=float, default=None,
+                    help='bezel angle of a demo lamp, degrees (0 = top, clockwise)')
+    ap.add_argument('--lamp-width', type=float, default=22.0)
+    ap.add_argument('--zones', type=int, default=F.RING_ZONES)
+    ap.add_argument('--gain', type=float, default=1.0, help='global fade gain 0..1')
+    ap.add_argument('--native', action='store_true', help='240x240, no upscale')
+    ap.add_argument('--no-dither', dest='dither', action='store_false', default=True)
+    ap.add_argument('--out', default='bh_preview_lut.png')
+    a = ap.parse_args(argv)
+
+    meta = load_meta()
+    assets = Assets(meta)
+    print(f"LUT {meta['BH_RENDER_W']}x{meta['BH_RENDER_H']} hash {meta['BH_LUT_HASH']}")
+
+    lobes = F.demo_lobes(a.lamp, a.lamp_width, a.zones) if a.lamp is not None else []
+    if lobes:
+        print("  lobes:", lobes)
+
+    from PIL import Image
+    for i in range(a.frames):
+        t = a.t + i * a.dt
+        packed = render_frame(assets, meta, t, lobes,
+                              upscale=1 if a.native else 2,
+                              gain_num=int(round(np.clip(a.gain, 0, 1) * 256)),
+                              dither=a.dither, frame=i)
+        img = P.rgb565_to_rgb8(packed)
+        name = a.out if a.frames == 1 else f"{os.path.splitext(a.out)[0]}_{i:03d}.png"
+        Image.fromarray(img).save(name)
+        print(f"  wrote {name}  t={t:.0f}ms")
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

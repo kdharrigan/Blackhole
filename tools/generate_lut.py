@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""
+generate_lut.py -- bake the geodesics into flash-resident lookup tables.
+
+Schwarzschild spacetime is static: the ray that lands on pixel (x, y) hits the
+same disk radius and azimuth forever.  So we trace every ray once, here,
+offline, and store what it hit.  At runtime the animation is one add and one
+multiply per pixel (see src/bh_render.cpp).
+
+Outputs (assets/):
+    bh_ray.bin      W*H*6   r0,phi0,gain0, r1,phi1,gain1   (bh_ray_t)
+    bh_sky.bin      W*H*2   lensed sky colour, RGB565      (bh_sky_t)
+    bh_screen.bin   W*H*2   packed screen (angle, radius) for the entry glow
+    bh_turb.bin     256*256 azimuthal turbulence, u8
+    bh_ramp.bin     256*3   shading ramp, RGB888
+    bh_traj.bin     N*64*3  stream fan stamps (phi, width, amp) per radial row
+    src/bh_meta.h           dimensions, constants, omega table, content hash
+
+Usage:
+    python3 tools/generate_lut.py                 # full bake
+    python3 tools/generate_lut.py --w 160 --h 160 # smaller render grid
+    python3 tools/generate_lut.py --ss 1 --quick  # fast, for pipeline testing
+"""
+
+import argparse
+import hashlib
+import os
+import struct
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bh_physics as P
+import bh_feed as F
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASSETS = os.path.join(ROOT, 'assets')
+SRC = os.path.join(ROOT, 'src')
+
+R_MISS = 255            # sentinel in the r field
+TURB_N = 256
+RAMP_N = 256
+N_TRAJ = 24             # stream fan stamps, one per 15 deg of bezel angle
+TRAJ_ROWS = F.OVERLAY_NR
+
+
+# ==========================================================================
+# Quantisation helpers
+# ==========================================================================
+
+def q_radius(r):
+    """Disk radius -> 0..254 over [DISK_R_IN, DISK_R_OUT].  255 means miss."""
+    t = (np.asarray(r) - P.DISK_R_IN) / (P.DISK_R_OUT - P.DISK_R_IN)
+    return np.clip(np.round(t * 254.0), 0, 254).astype(np.uint8)
+
+
+def deq_radius(q):
+    return P.DISK_R_IN + (P.DISK_R_OUT - P.DISK_R_IN) * (np.asarray(q, np.float64) / 254.0)
+
+
+def q_azimuth(phi):
+    """Azimuth -> 0..255 over 0..2pi, wrapping."""
+    return (np.round(np.asarray(phi) / (2.0 * np.pi) * 256.0).astype(np.int64) & 0xFF
+            ).astype(np.uint8)
+
+
+# ==========================================================================
+# The shading ramp
+# ==========================================================================
+
+def shading_x_max():
+    """max over the disk of g*Tn, i.e. the brightest possible pre-turbulence
+    shading variable.  Sets the scale of the gain field and the ramp."""
+    r = np.linspace(P.DISK_R_IN + 1e-6, P.DISK_R_OUT, 20000)
+    beta = P.orbital_beta(r)
+    gamma = 1.0 / np.sqrt(1.0 - beta ** 2)
+    g_max = np.sqrt(1.0 - 1.0 / r) / (gamma * (1.0 - beta))   # fully approaching
+    return float(np.max(g_max * P.temperature_profile(r)))
+
+
+def build_ramp(ramp_x_max, n=RAMP_N):
+    """RGB888 ramp indexed by the shading variable x = g * Tn * turb.
+
+    The index the firmware computes is
+        i = (gain * turb) >> 8
+          = (255*(g*Tn)/x_max  *  255*(f/f_max)) >> 8
+          ~= 254 * (g*Tn*f) / (x_max * f_max)
+    so the ramp domain must be x_max * f_max -- the turbulence headroom is part
+    of it.  Getting this wrong renders the whole disk a factor f_max too dim.
+
+    This single table carries the whole look: the blackbody colour shift with
+    Doppler+gravitational g (sec.12: g^3 B_{nu/g}(T) = B_nu(gT), so the colour
+    is just ramp[g*T]), the g^4 beaming intensity, the tone map, the saturation
+    boost and the final gamma.  512 bytes* of flash replaces every float in the
+    per-pixel path.  (*768 B at RGB888.)
+    """
+    i = np.arange(n)
+    x = ramp_x_max * i / 254.0      # 254 = max value of (255*255)>>8
+    lum = P.tone_map(x ** 4)
+    chroma = P.saturate(P.blackbody_rgb(np.maximum(x, 1e-6) * P.T_PEAK))
+    rgb = np.clip(chroma * lum[:, None], 0.0, 1.0) ** P.GAMMA
+    rgb[0] = 0.0
+    return np.round(rgb * 255.0).astype(np.uint8)
+
+
+# ==========================================================================
+# Ray bake
+# ==========================================================================
+
+def _trace_block(cam, sx, sy, cfg):
+    o, d = cam.rays(sx, sy)
+    return P.trace(o, d, cfg)
+
+
+def bake_rays(w, h, ss, ring_ss, x_max, star_seed, hit_slots=1, verbose=True):
+    """Trace the render grid and reduce each pixel to a bh_ray_t + sky colour.
+
+    Sub-sampling is *coverage weighted*: a pixel where only part of the area
+    lands on the disk keeps a representative (r, phi) but has its gain scaled
+    by the covered fraction.  Because gain is a scalar this is exact area
+    averaging for brightness, and it is what stops the photon ring rendering
+    dotted and the disk's outer edge speckling -- the two aliasing failures
+    called out in PLAN_2 sec.5.
+    """
+    cam = P.Camera()
+    cfg = P.TraceConfig()
+
+    ray = np.zeros((h, w, 3 * hit_slots), dtype=np.uint8)
+    for sl in range(hit_slots):
+        ray[:, :, sl * 3] = R_MISS
+    sky = np.zeros((h, w, 3), dtype=np.float64)
+
+    # per-pixel sub-sample counts: extra effort in the photon-ring annulus
+    px = (np.arange(w) + 0.5) / w * 2.0 - 1.0
+    py = 1.0 - (np.arange(h) + 0.5) / h * 2.0
+    bx, by = np.meshgrid(px * cam.half_width, py * cam.half_width)
+    b = np.hypot(bx, by)
+    annulus = (b > 0.80 * P.B_CRIT) & (b < 1.90 * P.B_CRIT)
+
+    groups = [(ss, ~annulus), (ring_ss, annulus)]
+    px_ang = 2.0 * np.arcsin(cam.half_width / cam.cam_r) / w
+    stars = P.make_stars(seed=star_seed)
+
+    for s, mask in groups:
+        idx = np.nonzero(mask.ravel())[0]
+        if idx.size == 0:
+            continue
+        if verbose:
+            print(f"  tracing {idx.size} px at {s}x{s} "
+                  f"= {idx.size * s * s} rays", flush=True)
+
+        # sub-sample offsets on a regular grid inside the pixel
+        off = (np.arange(s) + 0.5) / s - 0.5
+        ox, oy = np.meshgrid(off, off)
+        dx = ox.ravel() * (2.0 / w) * cam.half_width
+        dy = -oy.ravel() * (2.0 / h) * cam.half_width
+
+        n_sub = s * s
+        acc_sky = np.zeros((idx.size, 3))
+        sub_r = np.full((idx.size, n_sub, 2), np.nan)
+        sub_phi = np.full((idx.size, n_sub, 2), np.nan)
+        sub_x = np.full((idx.size, n_sub, 2), np.nan)
+        sub_dt = np.zeros((idx.size, n_sub, 2))
+
+        base_x = bx.ravel()[idx]
+        base_y = by.ravel()[idx]
+
+        for k in range(n_sub):
+            t0 = time.time()
+            res = _trace_block(cam, base_x + dx[k], base_y + dy[k], cfg)
+            for slot in range(2):
+                v = np.isfinite(res['hit_r'][:, slot])
+                if not v.any():
+                    continue
+                r = res['hit_r'][v, slot]
+                phi = res['hit_phi'][v, slot]
+                d = res['hit_dir'][v, slot]
+                sub_r[v, k, slot] = r
+                sub_phi[v, k, slot] = phi
+                sub_x[v, k, slot] = P.g_factor(r, phi, d) * P.temperature_profile(r)
+                sub_dt[v, k, slot] = res['hit_t'][v, slot]
+
+            any_disk = np.isfinite(res['hit_r']).any(axis=1)
+            sky_valid = res['escaped'] & ~any_disk
+            acc_sky += P.render_starfield(res['sky_dir'], sky_valid,
+                                          (idx.size,), px_ang, stars=stars)
+            if verbose:
+                print(f"    sub {k + 1}/{n_sub}  {time.time() - t0:.1f}s", flush=True)
+
+        acc_sky /= n_sub
+
+        # ---- reduce sub-samples to one record per pixel ------------------
+        flat_ray = ray.reshape(-1, 3 * hit_slots)
+        for slot in range(hit_slots):
+            rr = sub_r[:, :, slot]
+            hit = np.isfinite(rr)
+            n_hit = hit.sum(axis=1)
+            have = n_hit > 0
+            if not have.any():
+                continue
+
+            # dominant cluster: keep sub-samples within 15% of the median radius,
+            # so a pixel straddling the direct image and the over-the-top image
+            # is not averaged across the discontinuity
+            med = np.nanmedian(np.where(hit, rr, np.nan), axis=1)
+            keep = hit & (np.abs(rr - med[:, None]) <= 0.15 * med[:, None])
+            n_keep = keep.sum(axis=1)
+            have = n_keep > 0
+
+            cov = n_keep / float(n_sub)                      # covered fraction
+
+            with np.errstate(invalid='ignore'):
+                r_m = np.nansum(np.where(keep, rr, 0.0), axis=1) / np.maximum(n_keep, 1)
+                x_m = np.nansum(np.where(keep, sub_x[:, :, slot], 0.0), axis=1) \
+                    / np.maximum(n_keep, 1)
+                # circular mean of the azimuth
+                z = np.nansum(np.where(keep, np.exp(1j * np.nan_to_num(
+                    sub_phi[:, :, slot])), 0.0), axis=1)
+                phi_m = np.angle(z)
+                dt_m = np.nansum(np.where(keep, sub_dt[:, :, slot], 0.0), axis=1) \
+                    / np.maximum(n_keep, 1)
+
+            sel = np.nonzero(have)[0]
+            gsel = idx[sel]
+            # light-travel delay folded in at bake time: psi = phi + Omega*dt
+            # (runtime then only adds -Omega*T).  Free, so do it.
+            om = P.kepler_omega(r_m[sel])
+            phi_final = phi_m[sel] + om * dt_m[sel]
+
+            gain = np.clip(np.round(255.0 * x_m[sel] * cov[sel] / x_max), 0, 255)
+
+            flat_ray[gsel, slot * 3 + 0] = q_radius(r_m[sel])
+            flat_ray[gsel, slot * 3 + 1] = q_azimuth(phi_final)
+            flat_ray[gsel, slot * 3 + 2] = gain.astype(np.uint8)
+
+        sky.reshape(-1, 3)[idx] = acc_sky
+
+    return ray, sky, cam
+
+
+# ==========================================================================
+# Auxiliary tables
+# ==========================================================================
+
+def bake_turbulence(seed):
+    """256x256 azimuthal turbulence over (r, psi), u8, scaled so 255 is the
+    maximum Tn multiplier (TURB_BIAS + TURB_GAIN)."""
+    q = np.arange(TURB_N)
+    r = deq_radius(np.minimum(q, 254))
+    psi = 2.0 * np.pi * np.arange(TURB_N) / TURB_N
+    R, PSI = np.meshgrid(r, psi, indexing='ij')
+    t = P.turbulence_field(R, PSI, seed=seed)
+    f = P.TURB_BIAS + P.TURB_GAIN * t
+    fmax = P.TURB_BIAS + P.TURB_GAIN
+    return np.clip(np.round(255.0 * f / fmax), 0, 255).astype(np.uint8), fmax
+
+
+def bake_screen(w, h, cam):
+    """Packed per-pixel (screen angle, screen radius) for the bezel entry glow.
+
+    angle: u8, 0 = top of the panel, increasing clockwise
+    radius: u8, 0..255 over 0..half_width*sqrt(2) (the frame corner)
+    """
+    px = ((np.arange(w) + 0.5) / w * 2.0 - 1.0) * cam.half_width
+    py = (1.0 - (np.arange(h) + 0.5) / h * 2.0) * cam.half_width
+    gx, gy = np.meshgrid(px, py)
+    ang = np.arctan2(gx, gy) % (2.0 * np.pi)
+    rad = np.hypot(gx, gy) / (cam.half_width * np.sqrt(2.0))
+    a = np.clip(np.round(ang / (2 * np.pi) * 256.0), 0, 255).astype(np.uint16) & 0xFF
+    r = np.clip(np.round(rad * 255.0), 0, 255).astype(np.uint16)
+    return ((a << 8) | r).astype(np.uint16)
+
+
+def bake_trajectories(n_traj=N_TRAJ, verbose=True):
+    """Per-bezel-angle stream fan, reduced to one gaussian per radial row.
+
+    A fan of FAN_SUBS sub-trajectories forms a sheet; at each disk radius the
+    sheet occupies a narrow band of azimuth, so (centre, width, amplitude) per
+    radial row is a faithful and very cheap representation: 3 bytes x 64 rows
+    x 24 stamps = 4.6 KB, against ~200 KB for a dense stamp.
+
+    Stored azimuths are ABSOLUTE disk azimuths (the bezel -> disk projection is
+    resolved here at bake time); the firmware only adds the differential-rotation
+    shift at playback.
+    """
+    out = np.zeros((n_traj, TRAJ_ROWS, 3), dtype=np.uint8)
+    rr = F.OVERLAY_R_IN + (F.OVERLAY_R_OUT - F.OVERLAY_R_IN) * \
+        np.arange(TRAJ_ROWS) / (TRAJ_ROWS - 1)
+
+    for ti in range(n_traj):
+        theta = 2.0 * np.pi * ti / n_traj
+        phi_entry = F.bezel_to_disk_azimuth(theta)
+        r_entry = float(P.entry_radius(theta))
+
+        offs = np.linspace(-F.FAN_HALF_DEG, F.FAN_HALF_DEG, F.FAN_SUBS)
+        wts = np.exp(-0.5 * (offs / F.FAN_SIGMA_DEG) ** 2)
+        wts /= wts.sum()
+        shear = np.linspace(-F.FAN_B_SHEAR, F.FAN_B_SHEAR, F.FAN_SUBS)
+
+        # sample every sub-trajectory onto the radial rows
+        acc_c = np.zeros(TRAJ_ROWS, dtype=complex)
+        acc_w = np.zeros(TRAJ_ROWS)
+        acc_w2 = np.zeros(TRAJ_ROWS)
+        for off, wt, ds in zip(offs, wts, shear):
+            r, phi, _t, bright = P.stream_trajectory(
+                phi_entry + np.radians(off), r_entry, n=400, b=P.STREAM_B + ds)
+            ok = (r >= F.OVERLAY_R_IN) & (r <= F.OVERLAY_R_OUT)
+            if not ok.any():
+                continue
+            # resample onto the row radii (r decreases along the curve)
+            order = np.argsort(r[ok])
+            ri, pi, bi = r[ok][order], np.unwrap(phi[ok][order]), bright[ok][order]
+            pc = np.interp(rr, ri, pi, left=np.nan, right=np.nan)
+            bc = np.interp(rr, ri, bi, left=0.0, right=0.0)
+            good = np.isfinite(pc)
+            # absolute disk azimuth, not relative to phi_entry: the firmware
+            # has no cheap way to recover the bezel->disk projection, so the
+            # bake folds it in here
+            acc_c[good] += wt * bc[good] * np.exp(1j * pc[good])
+            acc_w[good] += wt * bc[good]
+            acc_w2[good] += (wt * bc[good]) ** 2
+
+        live = acc_w > 1e-9
+        rel = np.zeros(TRAJ_ROWS)
+        rel[live] = np.angle(acc_c[live])
+        # circular spread -> gaussian sigma in azimuth bins
+        conc = np.zeros(TRAJ_ROWS)
+        conc[live] = np.abs(acc_c[live]) / acc_w[live]
+        sigma = np.zeros(TRAJ_ROWS)
+        sigma[live] = np.sqrt(np.maximum(-2.0 * np.log(np.clip(conc[live], 1e-6, 1.0)), 0.0))
+        # a single sub-trajectory row has zero spread; give it a floor of one bin
+        bins = F.OVERLAY_NPHI / (2.0 * np.pi)
+        # floor of 2 bins: the overlay is only 128 bins around, and the
+        # strong lensing near the ISCO magnifies it enormously, so a
+        # narrower deposit than this aliases into a dotted arc
+        sigma_bins = np.clip(sigma * bins, 2.0, 40.0)
+
+        amp = acc_w / max(acc_w.max(), 1e-9)
+
+        out[ti, :, 0] = (np.round(rel / (2 * np.pi) * 256.0).astype(np.int64) & 0xFF)
+        out[ti, :, 1] = np.clip(np.round(sigma_bins), 1, 255).astype(np.uint8)
+        out[ti, :, 2] = np.clip(np.round(amp * 255.0), 0, 255).astype(np.uint8)
+
+        if verbose and ti % 6 == 0:
+            print(f"    stamp {ti}/{n_traj} theta={np.degrees(theta):5.1f}deg "
+                  f"phi_entry={np.degrees(phi_entry):7.1f}deg r_entry={r_entry:.2f}",
+                  flush=True)
+    return out
+
+
+def bake_omega(isco_period_ms):
+    """Fixed-point Keplerian angular rate per LUT radius index.
+
+    phase_acc[r] += dt_ms * omega_q[r]      (uint32, wraps naturally)
+    phase_lut[r]  = -(uint8)(phase_acc[r] >> 16)
+
+    The negation is the light-travel/label convention: a parcel labelled psi
+    sits at phi = psi + Omega*t, so the texture must be read at
+    psi = phi - Omega*T.  Bits 16..23 of a uint32 accumulator wrap consistently
+    because 2^32 is a whole number of 2^24 steps.
+    """
+    q = np.arange(256)
+    r = deq_radius(np.minimum(q, 254))
+    omega = P.kepler_omega(r)                            # rad per geometric time
+    units_per_ms = (2.0 * np.pi / P.kepler_omega(P.R_ISCO)) / isco_period_ms
+    k = omega * units_per_ms * 256.0 / (2.0 * np.pi)     # u8 phase steps per ms
+    return np.clip(np.round(k * 65536.0), 0, 0xFFFFFFFF).astype(np.uint32)
+
+
+# ==========================================================================
+# Emit
+# ==========================================================================
+
+def write_bin(name, arr):
+    os.makedirs(ASSETS, exist_ok=True)
+    path = os.path.join(ASSETS, name)
+    data = np.ascontiguousarray(arr).tobytes()
+    with open(path, 'wb') as f:
+        f.write(data)
+    print(f"  {name:16s} {len(data):>9,} B")
+    return data
+
+
+def write_meta(cfg, digest, x_max, fmax, omega, sizes):
+    ramp_x_max = x_max * fmax
+    # The stream deposit is specified in x units (it modulates the gas
+    # temperature), so it converts linearly.
+    feed_q8 = int(round(256.0 * F.STREAM_GAIN / ramp_x_max))
+    # The bezel glow is specified as a *luminance* in the desktop reference, and
+    # the ramp is a 4th-power law through a tone map, so it has to be converted
+    # by inverting the ramp -- a linear conversion lands at an index that still
+    # renders black.
+    ramp = build_ramp(ramp_x_max)
+    lum = ramp.astype(np.float64).max(axis=1) / 255.0
+    glow_idx = int(np.argmin(np.abs(lum - F.GLOW_GAIN)))
+    glow_q8 = int(round(256.0 * glow_idx / 253.0))
+    os.makedirs(SRC, exist_ok=True)
+    path = os.path.join(SRC, 'bh_meta.h')
+    om = ',\n    '.join(', '.join(f"{v}u" for v in omega[i:i + 8])
+                        for i in range(0, 256, 8))
+    with open(path, 'w') as f:
+        f.write(f"""// GENERATED by tools/generate_lut.py -- do not edit.
+// Regenerate with:  python3 tools/generate_lut.py
+#pragma once
+#include <stdint.h>
+
+// Content hash of every baked asset; printed at boot so a firmware image and
+// its LUTs can never be silently mismatched.
+#define BH_LUT_HASH        "{digest}"
+
+#define BH_RENDER_W        {cfg.w}
+#define BH_RENDER_H        {cfg.h}
+#define BH_PANEL_W         {cfg.w * 2}
+#define BH_PANEL_H         {cfg.h * 2}
+
+#define BH_HIT_SLOTS       {cfg.hit_slots}
+#define BH_RAY_STRIDE      {3 * cfg.hit_slots}
+#define BH_R_MISS          {R_MISS}
+#define BH_TURB_N          {TURB_N}
+#define BH_RAMP_N          {RAMP_N}
+#define BH_OVERLAY_NR      {F.OVERLAY_NR}
+#define BH_OVERLAY_NPHI    {F.OVERLAY_NPHI}
+#define BH_N_TRAJ          {N_TRAJ}
+#define BH_TRAJ_ROWS       {TRAJ_ROWS}
+
+// Scene constants, for the HUD and for asserts
+#define BH_INCLINATION_DEG {P.INCLINATION:.1f}f
+#define BH_CAM_R           {P.CAM_R:.1f}f
+#define BH_HALF_WIDTH      {P.HALF_WIDTH:.1f}f
+#define BH_DISK_R_IN       {P.DISK_R_IN:.1f}f
+#define BH_DISK_R_OUT      {P.DISK_R_OUT:.1f}f
+#define BH_B_CRIT          {P.B_CRIT:.6f}f
+#define BH_T_PEAK          {P.T_PEAK:.0f}f
+#define BH_SHADE_X_MAX     {x_max:.6f}f\n#define BH_RAMP_X_MAX      {x_max * fmax:.6f}f
+#define BH_TURB_FMAX       {fmax:.6f}f
+#define BH_ISCO_PERIOD_MS  {cfg.isco_period}u
+
+// Feed amplitudes, Q8.  The baked stamps and the glow cone are normalised to
+// 0..255; these convert that into ramp-index units, so a full-strength stream
+// adds ~{feed_q8} to an index that typically sits near 120.  Without this the
+// deposit saturates the ramp and every fed pixel renders as the hottest
+// blue-white entry.
+#define BH_FEED_GAIN_Q8    {feed_q8}u
+#define BH_GLOW_GAIN_Q8    {glow_q8}u
+
+// Asset sizes, asserted against the embedded blobs at compile time
+#define BH_RAY_BYTES       {sizes['ray']}u
+#define BH_SKY_BYTES       {sizes['sky']}u
+#define BH_SCREEN_BYTES    {sizes['screen']}u
+#define BH_TURB_BYTES      {sizes['turb']}u
+#define BH_RAMP_BYTES      {sizes['ramp']}u
+#define BH_TRAJ_BYTES      {sizes['traj']}u
+
+// Keplerian rate per LUT radius index, Q16 u8-phase-steps per millisecond.
+static const uint32_t bh_omega_q[256] = {{
+    {om}
+}};
+""")
+    print(f"  src/bh_meta.h    ({os.path.getsize(path):,} B)")
+
+
+class Cfg:
+    pass
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--w', type=int, default=240)
+    ap.add_argument('--h', type=int, default=240)
+    ap.add_argument('--ss', type=int, default=3, help='sub-samples per pixel side')
+    ap.add_argument('--ring-ss', type=int, default=7,
+                    help='sub-samples per side inside the photon-ring annulus')
+    ap.add_argument('--seed', type=int, default=1234)
+    ap.add_argument('--star-seed', type=int, default=7)
+    ap.add_argument('--isco-period', type=int, default=9000,
+                    help='wall-clock ms for one ISCO orbit (aesthetic)')
+    ap.add_argument('--hit-slots', type=int, default=1, choices=[1, 2],
+                    help='disk-crossing slots per pixel.  Measured on the '
+                         'default scene: slot 1 never renders, because the '
+                         'baker puts the crossing nearest the observer in slot '
+                         '0 and an opaque disk always occludes the rest.  '
+                         'Slot 2 costs 3 B/px (173 KB at 240x240) for nothing; '
+                         'keep it at 1 unless you switch to additive '
+                         'compositing for a semi-transparent disk.')
+    ap.add_argument('--quick', action='store_true', help='ss=1, ring-ss=2')
+    a = ap.parse_args(argv)
+    if a.quick:
+        a.ss, a.ring_ss = 1, 2
+
+    cfg = Cfg()
+    cfg.w, cfg.h, cfg.isco_period = a.w, a.h, a.isco_period
+    cfg.hit_slots = a.hit_slots
+
+    t0 = time.time()
+    x_max = shading_x_max()
+    print(f"bake {a.w}x{a.h}  ss={a.ss} ring_ss={a.ring_ss}  x_max={x_max:.4f}")
+
+    print("[1/6] rays")
+    ray, sky, cam = bake_rays(a.w, a.h, a.ss, a.ring_ss, x_max, a.star_seed,
+                              hit_slots=a.hit_slots)
+
+    print("[2/6] sky -> RGB565")
+    sky565 = P.to_rgb565(np.clip(sky, 0, None) ** P.GAMMA, dither=True)
+
+    print("[3/6] turbulence")
+    turb, fmax = bake_turbulence(a.seed)
+    print(f"      turbulence headroom f_max={fmax:.3f} -> ramp domain "
+          f"{x_max * fmax:.4f}")
+
+    print("[4/6] ramp")
+    ramp = build_ramp(x_max * fmax)
+
+    print("[5/6] screen angle/radius")
+    screen = bake_screen(a.w, a.h, cam)
+
+    print("[6/6] stream fan stamps")
+    traj = bake_trajectories()
+
+    omega = bake_omega(a.isco_period)
+
+    print("writing:")
+    blobs = {
+        'ray': write_bin('bh_ray.bin', ray),
+        'sky': write_bin('bh_sky.bin', sky565),
+        'screen': write_bin('bh_screen.bin', screen),
+        'turb': write_bin('bh_turb.bin', turb),
+        'ramp': write_bin('bh_ramp.bin', ramp),
+        'traj': write_bin('bh_traj.bin', traj),
+    }
+    sizes = {k: len(v) for k, v in blobs.items()}
+
+    hsh = hashlib.sha256()
+    for k in ('ray', 'sky', 'screen', 'turb', 'ramp', 'traj'):
+        hsh.update(blobs[k])
+    hsh.update(struct.pack('<IIId', a.w, a.h, a.isco_period, x_max))
+    digest = hsh.hexdigest()[:16]
+
+    write_meta(cfg, digest, x_max, fmax, omega, sizes)
+
+    total = sum(sizes.values())
+    print(f"\ntotal flash: {total:,} B ({total / 1024.0:.1f} KB)   "
+          f"hash {digest}   {time.time() - t0:.1f}s")
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

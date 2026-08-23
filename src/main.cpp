@@ -1,0 +1,88 @@
+// ---------------------------------------------------------------------------
+// main.cpp -- Black Hole Screensaver, Waveshare ESP32-S3-Touch-LCD-4B
+//
+// Build order matters here.  PLAN_2 sec.8 Phase 0 is a gate, not a suggestion:
+// flash the unmodified vendor LVGL demo first, then hold BH_BRINGUP at 1 until
+// solid R/G/B/white/black fill the panel cleanly.  Only then set it to 0.
+// ---------------------------------------------------------------------------
+
+#include <Arduino.h>
+
+#include "bh_config.h"
+#include "bh_display.h"
+#include "bh_hud.h"
+#include "bh_sensor_ring.h"
+#include "bh_touch.h"
+#include "screensaver.h"
+
+// 1 = run the sec.2 colour gate forever and render nothing else.
+#ifndef BH_BRINGUP
+#define BH_BRINGUP 1
+#endif
+
+// With no sensor ring fitted, drive the feed from a synthetic lamp so the whole
+// path can be developed and soaked (PLAN_2 sec.8 Phase 6).
+#ifndef BH_SYNTHETIC_RING
+#define BH_SYNTHETIC_RING 1
+#endif
+
+void setup()
+{
+    Serial.begin(115200);
+    delay(300);
+    Serial.println();
+    Serial.println("Black Hole Screensaver");
+    Serial.printf("  LUT %dx%d  hash %s\n", BH_RENDER_W, BH_RENDER_H, BH_LUT_HASH);
+    Serial.printf("  panel %dx%d  ISCO period %u ms\n",
+                  BH_PANEL_W, BH_PANEL_H, BH_ISCO_PERIOD_MS);
+
+    if (!bh_display_init()) {
+        Serial.println("display init failed -- check board_config.h");
+        for (;;) delay(1000);
+    }
+
+#if BH_BRINGUP
+    Serial.println("BRINGUP: colour gate. Set BH_BRINGUP 0 once the panel is clean.");
+    for (;;) bh_display_test_pattern();
+#else
+    bh_display_set_backlight(255);
+    bh_touch_init();
+
+    bh_ring_init(nullptr);
+#if BH_SYNTHETIC_RING
+    // A lamp at the upper-left bezel, off until something asks for it.
+    bh_ring_use_synthetic(300.0f, 22.0f, 0.0f);
+#endif
+
+    if (!screensaver_init()) {
+        Serial.println("screensaver init failed");
+        for (;;) delay(1000);
+    }
+    Serial.printf("ready -- idle for %u ms to arm\n", BH_IDLE_MS);
+#endif
+}
+
+void loop()
+{
+    const uint32_t now = millis();
+
+    if (bh_touch_pressed()) {
+        // Light is never an activity signal; touch is the only thing that
+        // dismisses the screensaver (PLAN_2 sec.6).
+        screensaver_notify_activity();
+    }
+
+    screensaver_tick(now);
+
+    if (screensaver_consumed_touch()) {
+        // Swallow the dismissing touch so it does not leak into the UI.
+        bh_touch_flush();
+    }
+
+    if (!screensaver_is_active()) {
+        // ... the host application's own UI runs here ...
+        delay(5);
+    }
+
+    bh_hud_report(now);
+}

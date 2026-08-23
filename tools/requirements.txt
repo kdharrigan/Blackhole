@@ -1,0 +1,3 @@
+numpy>=1.24
+pillow>=9.0
+scipy>=1.10     # cKDTree for the starfield splat, gaussian_filter for bloom

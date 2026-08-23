@@ -1,0 +1,15 @@
+.pio/
+build_host/
+__pycache__/
+*.pyc
+
+# Generated from assets/*.bin by tools/bin2header.py -- ~2 MB of hex, and
+# reproducible in a second.  The .bin files themselves ARE committed so the
+# firmware can be built without re-running the (minute-long) bake.
+src/bh_assets_data.cpp
+
+# Render output at the repo root (docs/*.png ARE committed)
+*.raw
+/bh_preview*.png
+/bh_reference*.png
+/bh_screen_*.png
