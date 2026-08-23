@@ -40,6 +40,39 @@
 uint8_t *bh_index_buf = nullptr;
 uint8_t *bh_snd_buf = nullptr;
 
+// ---------------------------------------------------------------------------
+// Hot tables into internal SRAM
+//
+// PLAN_2 sec.3 rule 2 puts the LUTs in flash .rodata on the grounds that flash
+// is a different SPI bus from the octal PSRAM, and adds: "Verify empirically in
+// Phase 0 -- both share the cache."  Measured on hardware, they do, and it
+// costs dearly: the render pass ran at 96 cycles/px against a ~20-op design,
+// because bh_turb is 64 KB read RANDOMLY once per pixel while the LCD
+// peripheral streams the framebuffer through the same cache.
+//
+// So the rule needs a carve-out.  It is right for the big sequential tables --
+// the ray records and the sky stream cleanly and would not fit anyway -- but
+// the small randomly-addressed ones belong in SRAM, where a read is a load
+// instead of a cache miss.  There is ~190 KB free; this takes ~66 KB.
+// ---------------------------------------------------------------------------
+
+static const uint8_t *hoist(const uint8_t *src, size_t n, const char *name)
+{
+#ifdef ARDUINO
+    uint8_t *p = (uint8_t *)heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!p) {
+        BH_LOG("bh_render: %s stays in flash (no internal SRAM for %u B)\n",
+               name, (unsigned)n);
+        return src;                     // correct, just slower
+    }
+    memcpy(p, src, n);
+    return p;
+#else
+    (void)n; (void)name;
+    return src;
+#endif
+}
+
 #define BH_NPIX ((size_t)BH_RENDER_W * BH_RENDER_H)
 
 // ---------------------------------------------------------------------------
@@ -92,6 +125,16 @@ bool bh_render_init(void)
         }
     }
     memset(bh_index_buf, 0, BH_NPIX);
+
+#if BH_HOIST_TABLES
+    // Order matters: turbulence first, it is the one read randomly per pixel.
+    bh_turb_data = hoist(bh_turb_data, BH_TURB_BYTES, "turb");
+    bh_ramp_data = hoist(bh_ramp_data, BH_RAMP_BYTES, "ramp");
+#if BH_ACOUSTIC
+    bh_snd_front_data = hoist(bh_snd_front_data, BH_SND_FRONT_BYTES, "snd_front");
+    bh_snd_ramp_data = hoist(bh_snd_ramp_data, BH_SND_RAMP_BYTES, "snd_ramp");
+#endif
+#endif
 
 #if BH_ACOUSTIC
     if (!bh_snd_buf) {

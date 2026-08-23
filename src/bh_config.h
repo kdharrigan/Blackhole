@@ -48,6 +48,14 @@
 // erase the starfield behind it.
 #define BH_GLOW_MIN_INDEX 8
 
+// Copy the small, randomly-addressed LUTs from flash into internal SRAM at
+// boot (~66 KB).  Measured on hardware this is worth several milliseconds a
+// frame: see the note in bh_render.cpp.  Set to 0 to keep everything in flash
+// and measure the difference for yourself.
+#ifndef BH_HOIST_TABLES
+#define BH_HOIST_TABLES 1
+#endif
+
 // Adaptive frame pacing.  The panel swaps buffers on VSYNC, so a frame whose
 // work lands just over one refresh period slips to the next one and the frame
 // rate beats between two values -- which looks far worse than simply running

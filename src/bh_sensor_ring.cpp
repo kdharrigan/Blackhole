@@ -298,7 +298,15 @@ static const char *NVS_NS = "bhring";
 bool bh_ring_load_calibration(void)
 {
     Preferences p;
-    if (!p.begin(NVS_NS, true)) return false;
+    // Read-only open fails loudly on a namespace that has never been written.
+    // That is the normal first-boot state, so create it once and move on.
+    if (!p.begin(NVS_NS, true)) {
+        if (p.begin(NVS_NS, false)) p.end();
+        Serial.println("bh_ring: no stored calibration yet (expected on first boot)");
+        memset(s_offset, 0, sizeof s_offset);
+        memset(s_kself, 0, sizeof s_kself);
+        return false;
+    }
     const size_t n = RING_ZONES * sizeof(float);
     const bool a = p.getBytes("offset", s_offset, n) == n;
     const bool b = p.getBytes("kself", s_kself, n) == n;

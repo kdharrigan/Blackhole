@@ -257,6 +257,10 @@ uint32_t bh_display_vsync_count(void) { return s_vsync; }
 
 void bh_i2c_scan(void)
 {
+    // Begin the bus here rather than assuming the caller did: the scan is most
+    // useful BEFORE the display comes up (it diagnoses a dead expander, which
+    // is why the display would fail), and Wire.begin() is idempotent.
+    Wire.begin(I2C_PIN_SDA, I2C_PIN_SCL, I2C_FREQ_HZ);
     Serial.print("bh_i2c: ");
     int found = 0;
     for (uint8_t a = 0x08; a < 0x78; a++) {
