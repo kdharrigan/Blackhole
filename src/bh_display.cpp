@@ -26,6 +26,7 @@ put it back."
 #endif
 
 #include <Wire.h>
+#include <esp_idf_version.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
 
@@ -134,7 +135,8 @@ static void st7701_init_sequence(void)
 
 static bool IRAM_ATTR on_vsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *, void *)
 {
-    s_vsync++;
+    // Not s_vsync++ : compound ops on a volatile are deprecated in C++20.
+    s_vsync = s_vsync + 1;
     return false;
 }
 
@@ -166,8 +168,14 @@ bool bh_display_init(void)
     cfg.num_fbs = LCD_NUM_FB;
     // Bounce-buffer mode is a Phase-6 experiment (PLAN_2 sec.3); start without.
     cfg.bounce_buffer_size_px = 0;
+    // psram_trans_align / sram_trans_align were folded into dma_burst_size
+    // (same union slot) and deprecated in IDF 5.3.
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+    cfg.dma_burst_size = 64;
+#else
     cfg.psram_trans_align = 64;
     cfg.sram_trans_align = 4;
+#endif
     cfg.hsync_gpio_num = LCD_PIN_HSYNC;
     cfg.vsync_gpio_num = LCD_PIN_VSYNC;
     cfg.de_gpio_num    = LCD_PIN_DE;

@@ -15,7 +15,8 @@ typedef struct {
                  pclk_active_neg:1, pclk_idle_high:1; } flags;
     } timings;
     size_t data_width, bits_per_pixel, num_fbs, bounce_buffer_size_px;
-    size_t psram_trans_align, sram_trans_align;
+    union { size_t dma_burst_size; size_t psram_trans_align; };
+    size_t sram_trans_align;
     int hsync_gpio_num, vsync_gpio_num, de_gpio_num, pclk_gpio_num, disp_gpio_num;
     int data_gpio_nums[16];
     struct { uint32_t fb_in_psram:1; } flags;

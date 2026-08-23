@@ -131,6 +131,23 @@ py -3.12 -m platformio device monitor -b 115200
 are not. If the build succeeds this way but fails in VS Code, the problem is the
 extension's interpreter, not the project.
 
+**One catch with this route.** PlatformIO's own `penv` normally isolates its
+dependencies from whatever else you have installed. Installing Core into a
+general-purpose interpreter gives that up, and one clash bites immediately:
+PlatformIO accepts `click<8.4`, so pip installs 8.3.x, but the bundled `esptool`
+calls `ParamType.get_metavar()` the pre-8.2 way. The build compiles everything
+and then dies generating `bootloader.bin`:
+
+```
+TypeError: ParamType.get_metavar() missing 1 required positional argument: 'ctx'
+```
+
+Pin click below 8.2 — 8.1.8 satisfies PlatformIO's `click<8.4,>=8.0.4`:
+
+```powershell
+py -3.12 -m pip install "click<8.2"
+```
+
 On Linux/macOS the same thing:
 
 ```bash
