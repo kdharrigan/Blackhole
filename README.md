@@ -117,6 +117,16 @@ combination, and prints that command. It checks the call in esptool's source
 rather than click's version alone, so it will stop complaining by itself once
 esptool is fixed upstream. `BH_SKIP_CLICK_CHECK=1` bypasses it.
 
+**`ld.exe: cannot find -lthe`**, or `-lsensor`, `-lring`, or any other English
+word, at the link step.
+
+Those are words from a comment, not a missing library. An indented `;` comment
+inside a multi-line `build_flags` value is not reliably stripped, so its text
+reaches the linker verbatim. Explanations go *above* the key, never between
+`build_flags =` and the next key. `test/test_platformio_ini.py` enforces this,
+reading the file raw — handing it to a config parser strips the comments and
+hides the very thing being checked.
+
 **`A serial exception error occurred: Write timeout`.**
 
 esptool opened the port and got no reply, so the chip is not listening. In

@@ -42,6 +42,8 @@ TASKS = {
     'prebuild': ("the PlatformIO pre-build hook, in the contexts that have "
                  "broken it",
                  [[PY, 'test/test_prebuild.py']]),
+    'ini':     ("platformio.ini hygiene: nothing but flags inside a flags value",
+                [[PY, 'test/test_platformio_ini.py']]),
     'preview': ("render a frame from the baked LUTs -> bh_preview_lut.png",
                 [[PY, 'tools/preview.py', '--out', 'bh_preview_lut.png']]),
     'doctor':  ("report which interpreter and toolchain this project sees",
@@ -50,7 +52,7 @@ TASKS = {
 
 GROUPS = {
     'all-checks': ['test', 'compare', 'star', 'check', 'syntax',
-                   'prebuild'],
+                   'prebuild', 'ini'],
 }
 
 SKIPPED = 77     # a task that could not run; not a pass and not a failure
