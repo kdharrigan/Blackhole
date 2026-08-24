@@ -95,6 +95,25 @@ bake. To regenerate them (≈65 s): `py run.py bake`.
    into the table below.
 5. Set `-DBH_BRINGUP=0` and flash the screensaver.
 
+### It boots, and the screen stays black
+
+That is the screensaver waiting. It is *not* armed at boot — the panel is black
+and the render loop does nothing until the idle timer expires, which on the
+default build is **60 seconds**. A HUD line of `0.0 fps render 0 us blit 0 us`
+during that window means "nothing to draw yet", not "hung":
+
+```
+[hud] waiting -- screen stays black for another  52.0 s (BH_IDLE_MS=60000; -e demo arms in 5 s)
+```
+
+Build `-e demo` to arm after 5 s with touch dismissal off, which is what you
+want while working on it.
+
+If that countdown **stops counting down**, something is reporting activity.
+Touch is the only thing that does, so it is the GT911 — a flat panel under
+room light can produce spurious presses. `-e demo` sets `BH_TOUCH_DISMISS=0`
+and swallows them.
+
 ### When flashing fails
 
 Both of the failures below come from the toolchain or the cable, never from the

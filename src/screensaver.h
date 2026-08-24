@@ -30,6 +30,12 @@ bool screensaver_init(void);
 void screensaver_tick(uint32_t now_ms);
 void screensaver_notify_activity(void);
 bool screensaver_is_active(void);
+
+// Milliseconds until the screensaver arms, or 0 once it has.  The panel is
+// black until then and the render loop does nothing, which on a serial log
+// looks exactly like a hang -- so the HUD prints this instead of a row of
+// zeros.  It also makes a noisy touch panel obvious: the countdown restarts.
+uint32_t screensaver_arm_in_ms(void);
 screensaver_state_t screensaver_state(void);
 
 // True on the single tick where a touch dismissed the screensaver, so the

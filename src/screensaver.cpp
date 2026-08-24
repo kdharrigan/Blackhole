@@ -77,6 +77,13 @@ bool screensaver_is_active(void)
     return s_state != SS_ACTIVE_UI;
 }
 
+uint32_t screensaver_arm_in_ms(void)
+{
+    if (s_state != SS_ACTIVE_UI) return 0;
+    const uint32_t dt = millis() - s_last_activity;
+    return (dt >= BH_IDLE_MS) ? 0u : (BH_IDLE_MS - dt);
+}
+
 screensaver_state_t screensaver_state(void) { return s_state; }
 
 bool screensaver_consumed_touch(void)

@@ -9,6 +9,7 @@
 #include "bh_hud.h"
 #include "bh_audio.h"
 #include "bh_sensor_ring.h"
+#include "screensaver.h"
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -75,14 +76,25 @@ void bh_hud_report(uint32_t now_ms)
     s_window_frames = 0;
 
     const bh_perf_t *p = bh_hud_stats();
-    // p99 within 15% of p50 is acceptance criterion 2; print the ratio so a
-    // soak log can be checked without post-processing.
-    const float jitter = p->p50_us ? (float)p->p99_us / (float)p->p50_us : 0.0f;
-    Serial.printf("[hud] %5.1f fps  render %4lu us  blit %5lu us  "
-                  "p50 %5lu  p99 %5lu (%.2fx)  heap int %6lu psram %7lu",
-                  p->fps, (unsigned long)p->render_us, (unsigned long)p->blit_us,
-                  (unsigned long)p->p50_us, (unsigned long)p->p99_us, jitter,
-                  (unsigned long)p->free_internal, (unsigned long)p->free_psram);
+    const uint32_t arm_in = screensaver_arm_in_ms();
+    if (arm_in) {
+        // Nothing draws before the screensaver arms, so the perf row would be
+        // a line of zeros -- indistinguishable from a crash.  Say what is
+        // actually happening.  If this number stops counting down, something
+        // is reporting activity: the touch panel, most likely.
+        Serial.printf("[hud] waiting -- screen stays black for another %5.1f s "
+                      "(BH_IDLE_MS=%lu; -e demo arms in 5 s)",
+                      arm_in / 1000.0f, (unsigned long)BH_IDLE_MS);
+    } else {
+        // p99 within 15% of p50 is acceptance criterion 2; print the ratio so a
+        // soak log can be checked without post-processing.
+        const float jitter = p->p50_us ? (float)p->p99_us / (float)p->p50_us : 0.0f;
+        Serial.printf("[hud] %5.1f fps  render %4lu us  blit %5lu us  "
+                      "p50 %5lu  p99 %5lu (%.2fx)  heap int %6lu psram %7lu",
+                      p->fps, (unsigned long)p->render_us, (unsigned long)p->blit_us,
+                      (unsigned long)p->p50_us, (unsigned long)p->p99_us, jitter,
+                      (unsigned long)p->free_internal, (unsigned long)p->free_psram);
+    }
 #if BH_ACOUSTIC
     const bh_audio_state_t *a = bh_audio_state();
     if (a->active)

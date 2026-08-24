@@ -128,7 +128,13 @@ void setup()
         Serial.println("screensaver init failed");
         for (;;) delay(1000);
     }
-    Serial.printf("ready -- idle for %u ms to arm\n", BH_IDLE_MS);
+    // Say it plainly.  This is a screensaver: the panel is black until the
+    // idle timer expires, and "black screen, 0 fps" is what a crash looks like
+    // too.  The one line that distinguishes them should not be cryptic.
+    Serial.printf("ready -- the panel stays BLACK for %u s, then the hole "
+                  "fades in.\n", (unsigned)(BH_IDLE_MS / 1000));
+    Serial.println("       Touch resets that countdown. Build -e demo to arm "
+                   "in 5 s with touch off.");
 #endif
 }
 
