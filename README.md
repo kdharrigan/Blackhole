@@ -95,6 +95,50 @@ bake. To regenerate them (≈65 s): `py run.py bake`.
    into the table below.
 5. Set `-DBH_BRINGUP=0` and flash the screensaver.
 
+### When flashing fails
+
+Both of the failures below come from the toolchain or the cable, never from the
+firmware — flashing happens before a single line of this project runs.
+
+**`TypeError: ParamType.get_metavar() missing 1 required positional argument:
+'ctx'`**, thrown from inside esptool while generating `bootloader.bin`.
+
+Nothing to do with esptool. click 8.2 added a required argument to a method the
+bundled esptool still calls the old way, and something upgraded click inside
+PlatformIO's own virtualenv. Fix it there — 8.1.8 still satisfies PlatformIO's
+`click<8.4,>=8.0.4`:
+
+```
+& "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m pip install "click<8.2"
+```
+
+`tools/pio_prebuild.py` now stops the build *before* compiling if it sees this
+combination, and prints that command. It checks the call in esptool's source
+rather than click's version alone, so it will stop complaining by itself once
+esptool is fixed upstream. `BH_SKIP_CLICK_CHECK=1` bypasses it.
+
+**`A serial exception error occurred: Write timeout`.**
+
+esptool opened the port and got no reply, so the chip is not listening. In
+rough order of likelihood:
+
+1. **Something else is holding the port.** A `pio device monitor`, a VS Code
+   serial terminal, Arduino IDE. On Windows the second opener's writes just
+   stall. Close them all — including tabs you think are dead.
+2. **The chip is not in download mode.** The auto-reset over DTR/RTS is not
+   always reliable. Do it by hand: hold **BOOT**, tap **RESET**, release
+   **BOOT**, then upload. Press **RESET** afterwards to run the image.
+3. **The wrong USB-C port.** This board has two. Flash over the CH343P/UART0
+   one; the native-USB port will not work, because the firmware builds with
+   `ARDUINO_USB_CDC_ON_BOOT=0`. `pio device list` shows which is which, and
+   `pio run -t upload --upload-port COM12` pins it.
+4. **A charge-only cable, or a hub.** Straight into the machine with a cable
+   you have moved data over.
+5. **`upload_speed` too high for the link.** Only worth trying once the above
+   are ruled out — if 921600 has ever worked on that machine, the speed is not
+   what changed. Lower the `upload_speed` line at the bottom of
+   `platformio.ini` to `460800`, or `115200` to be certain.
+
 ---
 
 ## How it works

@@ -39,6 +39,9 @@ TASKS = {
                 [[PY, 'tools/check_acceptance.py']]),
     'syntax':  ("type-check the Arduino-dependent sources  (needs a C++ compiler)",
                 [[PY, 'test/syntax_check.py']]),
+    'prebuild': ("the PlatformIO pre-build hook, in the contexts that have "
+                 "broken it",
+                 [[PY, 'test/test_prebuild.py']]),
     'preview': ("render a frame from the baked LUTs -> bh_preview_lut.png",
                 [[PY, 'tools/preview.py', '--out', 'bh_preview_lut.png']]),
     'doctor':  ("report which interpreter and toolchain this project sees",
@@ -46,7 +49,8 @@ TASKS = {
 }
 
 GROUPS = {
-    'all-checks': ['test', 'compare', 'star', 'check', 'syntax'],
+    'all-checks': ['test', 'compare', 'star', 'check', 'syntax',
+                   'prebuild'],
 }
 
 SKIPPED = 77     # a task that could not run; not a pass and not a failure

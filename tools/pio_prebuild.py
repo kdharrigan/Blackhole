@@ -46,6 +46,31 @@ BINS = [b for b, _ in expected_symbols()] or [
     'bh_snd.bin', 'bh_snd_front.bin', 'bh_snd_ramp.bin', 'bh_star.bin']
 
 
+def esptool_has_old_get_metavar():
+    """Does the bundled esptool actually make the pre-8.2 call?
+
+    Checking click's version alone would keep failing builds long after esptool
+    is fixed upstream, so look at the call itself: `get_metavar(x)` with one
+    argument is the broken form, `get_metavar(x, ctx)` is the fixed one.
+    Returns True/False, or None if the source could not be read.
+    """
+    try:
+        d = env.PioPlatform().get_package_dir("tool-esptoolpy")  # noqa: F821
+    except Exception:
+        return None
+    if not d:
+        return None
+    for rel in (os.path.join('esptool', 'cli_util.py'),
+                os.path.join('esptool', '__init__.py')):
+        try:
+            src = open(os.path.join(d, rel), errors='ignore').read()
+        except OSError:
+            continue
+        if re.search(r'get_metavar\(\s*[^,()]*\)', src):
+            return True
+    return False
+
+
 def check_click_version():
     """esptool 5.x calls click's ParamType.get_metavar() the pre-8.2 way.
 
@@ -56,9 +81,15 @@ def check_click_version():
                    argument: 'ctx'
 
     -- a traceback deep inside esptool that says nothing about the real cause.
-    This runs in the same interpreter that will run esptool, so it catches the
-    mismatch here and says what to do about it.
+
+    This ABORTS rather than warning.  A warning was the first version, and it
+    was useless: it printed, then several hundred lines of compiler output
+    scrolled it off the screen, and the build still died twenty seconds later
+    with the same unhelpful traceback.  Failing here puts the explanation on
+    the last line instead of the first.
     """
+    if os.environ.get('BH_SKIP_CLICK_CHECK'):
+        return
     try:
         import click
     except ImportError:
@@ -68,17 +99,31 @@ def check_click_version():
         parts = tuple(int(x) for x in ver.split('.')[:2])
     except ValueError:
         return
-    if parts >= (8, 2):
-        print("")
-        print("=" * 72)
-        print("bh: click %s is too new for the bundled esptool." % ver)
-        print("    The build will compile everything and then fail at")
-        print("    bootloader.bin with a get_metavar() TypeError.")
-        print("")
-        print("    Fix (8.1.8 still satisfies PlatformIO's click<8.4,>=8.0.4):")
-        print("      \"%s\" -m pip install \"click<8.2\"" % sys.executable)
-        print("=" * 72)
-        print("")
+    if parts < (8, 2):
+        return
+    broken = esptool_has_old_get_metavar()
+    if broken is False:
+        return              # esptool has been fixed; nothing to do here
+
+    print("")
+    print("=" * 72)
+    print("bh: click %s is too new for the bundled esptool." % ver)
+    if broken is None:
+        print("    (esptool's source could not be read, so this is going on")
+        print("     click's version alone.)")
+    print("")
+    print("    Left alone, the build compiles everything and then fails at")
+    print("    bootloader.bin with:")
+    print("      TypeError: ParamType.get_metavar() missing 1 required")
+    print("                 positional argument: 'ctx'")
+    print("")
+    print("    Fix -- 8.1.8 still satisfies PlatformIO's own click<8.4,>=8.0.4:")
+    print("      \"%s\" -m pip install \"click<8.2\"" % sys.executable)
+    print("")
+    print("    Then build again.  Set BH_SKIP_CLICK_CHECK=1 to bypass this.")
+    print("=" * 72)
+    print("")
+    env.Exit(1)  # noqa: F821
 
 
 check_click_version()
