@@ -303,6 +303,11 @@ def splat_star(assets, idx, star_q, flash=0, gain_num=256):
     prof = _c_table('kProfile')
     ksin = _c_table('kSin')
     PHALF = (prof.size - 1) // 2
+    # ramp_white(): the ramp's brightest entry, by the same Q8 luminance the
+    # firmware uses.  The star saturates there rather than at index 255, which
+    # is the disk's blueshift colour and darker besides.
+    r8 = assets.ramp.astype(np.int32)
+    white = int(np.argmax(54 * r8[:, 0] + 183 * r8[:, 1] + 19 * r8[:, 2]))
 
     def sin_q15(ang):
         a = ang.astype(np.int64) & 0xFFFF
@@ -325,8 +330,13 @@ def splat_star(assets, idx, star_q, flash=0, gain_num=256):
             xs = (w // 2 + (((rad + k) * ca + 16384) >> 15)).astype(int)
             ys = (h // 2 + (((rad + k) * sa + 16384) >> 15)).astype(int)
             ok = (ys >= 0) & (ys < h) & (xs >= 0) & (xs < w)
-            np.add.at(out, (ys[ok], xs[ok]),
-                      (amp * prof[k + PHALF] * end[ok]) >> 16)
+            # np.add.at accumulates in place like the C loop does, so the cap
+            # has to be applied per write, not once at the end.
+            for y_, x_, e_ in zip(ys[ok], xs[ok], end[ok]):
+                base = out[y_, x_]
+                v = base + ((amp * prof[k + PHALF] * e_) >> 16)
+                cap = base if base > white else white
+                out[y_, x_] = cap if v > cap else v
 
     def amp(b):
         return (b * gain_num) >> 8

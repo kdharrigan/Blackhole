@@ -343,7 +343,33 @@ The ring comes out broken on the left and right, and that is correct — those
 are the azimuths where the accretion disk crosses in front of it, so those rays
 never reach the sky at all.
 
-Two details are worth noting. The radial profile is far wider than the image:
+#### Why it used to be blue
+
+The star's images share the disk's shading ramp, because they are drawn into
+the same index buffer. That ramp is indexed by `g·T`, so its top end is the
+disk's *extreme-blueshift* colour — and index 255 is not even the brightest
+entry, it is 36% darker than the white point at 153:
+
+| index | RGB | luminance |
+|---:|---|---:|
+| 153 | (235, 218, 236) | 223 |
+| 255 | (113, 141, 255) | 143 |
+
+The arc is oversampled about 2.5× and the splat accumulates, so the core ran to
+an index of ~644 and clipped into that blue no matter what the profile peaked
+at — which is why capping the profile at 153 changed nothing the first time I
+tried it. The fix is to saturate at the ramp's brightest entry instead, found
+by scanning it rather than hardcoded.
+
+It matters because gravitational lensing is *achromatic*: it bends every
+wavelength identically and preserves surface brightness, and the blueshift
+falling in cancels the redshift climbing out. A lensed image has the source's
+colour. Painting it with the disk's Doppler shift was borrowing physics that
+belongs to something else — and it made the frame ambiguous, because the disk's
+inner edge is genuinely blueshifted. Now the only blue in the frame is the blue
+that means something.
+
+Two more details are worth noting. The radial profile is wider than the image:
 an Einstein ring really is thin, because radial magnification stays near unity
 while the tangential one diverges, so the width on screen is the glow, not the
 image — and it has to be wide because the shading ramp is black below index 32,

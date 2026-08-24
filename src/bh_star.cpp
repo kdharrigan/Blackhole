@@ -190,8 +190,33 @@ static inline int sin_q15(uint16_t a)
 }
 static inline int cos_q15(uint16_t a) { return sin_q15((uint16_t)(a + 16384)); }
 
+// The shading ramp belongs to the DISK: its index is g*T, so the top end is
+// the disk's extreme-blueshift colour -- and index 255 is not even the
+// brightest entry, it is 36% darker than the white point at 153.  The arc is
+// oversampled about 2.5x and the splat accumulates, so the core ran to ~644
+// and clipped into that blue no matter what the profile peaked at.
+//
+// Gravitational lensing is achromatic: it bends every wavelength the same way
+// and preserves surface brightness, and the blueshift going in cancels the
+// redshift climbing out.  A lensed image therefore has the SOURCE's colour.
+// Saturating at the ramp's brightest entry gives a white-hot star; running to
+// 255 painted it with the disk's Doppler shift.
+static uint8_t ramp_white(void)
+{
+    static uint8_t cached = 0;
+    if (cached) return cached;
+    int best = -1, bi = 0;
+    for (int i = 0; i < 256; i++) {
+        const uint8_t *c = bh_ramp_data + i * 3;
+        const int l = 54 * c[0] + 183 * c[1] + 19 * c[2];   // Q8 luminance
+        if (l > best) { best = l; bi = i; }
+    }
+    cached = (uint8_t)bi;
+    return cached;
+}
+
 // Angles are 16-bit turns: 0x10000 is a full circle.  span8 covers 0..pi.
-static void splat_arc(int rad, uint8_t a8, uint8_t span8, int amp)
+static void splat_arc(int rad, uint8_t a8, uint8_t span8, int amp, int white)
 {
     if (amp <= 0 || rad <= 0) return;
     const int cx = BH_RENDER_W / 2, cy = BH_RENDER_H / 2;
@@ -216,8 +241,13 @@ static void splat_arc(int rad, uint8_t a8, uint8_t span8, int amp)
             const int y = cy + (((rad + k) * sa + 16384) >> 15);
             if (x < 0 || x >= BH_RENDER_W || y < 0 || y >= BH_RENDER_H) continue;
             uint8_t *px = bh_index_buf + (size_t)y * BH_RENDER_W + x;
-            const int v = *px + ((amp * kProfile[k + BH_STAR_PROF_HALF] * end) >> 16);
-            *px = (uint8_t)(v > 255 ? 255 : v);
+            const int base = *px;
+            int v = base + ((amp * kProfile[k + BH_STAR_PROF_HALF] * end) >> 16);
+            // Never past the white point, and never darker than what is
+            // already there -- so the star cannot dim the disk it crosses.
+            const int cap = base > white ? base : white;
+            if (v > cap) v = cap;
+            *px = (uint8_t)v;
         }
     }
 }
@@ -227,10 +257,11 @@ void bh_star_splat(uint16_t gain_q8)
     if (!bh_index_buf || gain_q8 == 0) return;
 #define BH_STAR_AMP(b) ((int)(b) * (int)gain_q8 >> 8)
 
+    const int white = ramp_white();
     if (s_cur) {
         for (int i = 0; i < 2; i++)
             splat_arc(s_cur->img[i].r, s_cur->img[i].a,
-                      s_cur->img[i].span, BH_STAR_AMP(s_cur->img[i].b));
+                      s_cur->img[i].span, BH_STAR_AMP(s_cur->img[i].b), white);
     }
     if (s_flash) {
         // The disruption: the last image, briefly, at full brightness and
@@ -239,7 +270,7 @@ void bh_star_splat(uint16_t gain_q8)
         int span = (int)e->img[0].span + (255 - (int)s_flash) / 4;
         if (span > 255) span = 255;
         splat_arc(e->img[0].r, e->img[0].a, (uint8_t)span,
-                  BH_STAR_AMP(s_flash));
+                  BH_STAR_AMP(s_flash), white);
     }
 #undef BH_STAR_AMP
 }
