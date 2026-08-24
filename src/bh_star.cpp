@@ -24,6 +24,8 @@ static uint32_t s_t0 = 0;          // start of the current phase
 static uint32_t s_next_ms = 0;     // when the next event fires
 static float s_theta = 0.0f;       // bezel angle the debris entered from
 static uint8_t s_flash = 0;        // disruption flash, 0..255
+static uint32_t s_peak_ms = 0;     // when the flash ended -- t0 of the fallback
+static uint16_t s_acc_q8 = 256;    // accretion-rate multiplier, Q8
 
 // tick() decides WHICH step is current; splat() draws it.  They have to be
 // separate calls because the render pass rewrites the whole index buffer, so
@@ -39,11 +41,80 @@ static inline const bh_star_step_t *step_at(int i)
     return (const bh_star_step_t *)(bh_star_data + (size_t)i * 8);
 }
 
+// The baked path is BH_STAR_STEPS discrete steps.  At the old 14 s approach
+// that was about one step per rendered frame; stretched out for drama it is
+// several, and the images visibly hop from one position to the next.
+// Interpolating costs four lerps and makes the fall continuous.  It is only
+// safe because the bake keeps each image in the same slot from step to step --
+// sorting them by brightness, as the first version did, lets the pair trade
+// slots and the interpolation would then fling both across the frame.
+static bh_star_step_t s_lerp;
+
+static inline uint8_t lerp8(int a, int b, int f)
+{
+    return (uint8_t)(a + (((b - a) * f) >> 8));
+}
+
+// Angles wrap, so take the short way round.  Without this an image crossing
+// zero travels the long way, right across the frame.
+static inline uint8_t lerp_ang(int a, int b, int f)
+{
+    const int d = (int)(int8_t)(uint8_t)(b - a);
+    return (uint8_t)(a + ((d * f) >> 8));
+}
+
+// q is the position along the path in 1/256ths of a baked step.
+static void set_step_q8(uint32_t q)
+{
+    const uint32_t last = (uint32_t)(STEPS - 1) * 256u;
+    if (q > last) q = last;
+    const int i = (int)(q >> 8), f = (int)(q & 0xFF);
+    const bh_star_step_t *a = step_at(i), *b = step_at(i + 1);
+
+    for (int j = 0; j < 2; j++) {
+        const bh_star_img_t *p = &a->img[j];
+        const bh_star_img_t *n = &b->img[j];
+        bh_star_img_t *o = &s_lerp.img[j];
+        if (!p->b) {            // appearing: fade it up where it will be
+            o->r = n->r; o->a = n->a; o->span = n->span;
+        } else if (!n->b) {     // leaving: hold position and fade it out
+            o->r = p->r; o->a = p->a; o->span = p->span;
+        } else {
+            o->r    = lerp8(p->r,    n->r,    f);
+            o->a    = lerp_ang(p->a, n->a,    f);
+            o->span = lerp8(p->span, n->span, f);
+        }
+        o->b = lerp8(p->b, n->b, f);
+    }
+    s_cur = &s_lerp;
+}
+
+// Fallback rate after a tidal disruption goes as t^(-5/3) -- the return rate
+// of the most bound debris, and the reason TDE light curves have the shape
+// they do.  33 samples of (1 + 3x)^(-5/3) across the feed and relax, Q8.
+static const uint16_t kFallback[33] = {
+     256, 220, 192, 169, 151, 135, 122, 110, 101,  92,  85,  79,  73,  68,
+      63,  59,  56,  52,  49,  47,  44,  42,  40,  38,  36,  34,  33,  31,
+      30,  29,  28,  26,  25
+};
+
+static uint16_t fallback_q8(uint32_t dt, uint32_t span)
+{
+    if (!span || dt >= span) return kFallback[32];
+    const uint32_t q = (dt * 32u * 256u) / span;      // Q8 index into the table
+    const int i = (int)(q >> 8), f = (int)(q & 0xFF);
+    return (uint16_t)(kFallback[i] +
+                      (((int)kFallback[i + 1] - (int)kFallback[i]) * f >> 8));
+}
+
+uint16_t bh_star_accretion_q8(void) { return s_acc_q8; }
+
 void bh_star_init(void)
 {
     s_phase = BH_STAR_IDLE;
     s_flash = 0;
     s_cur = nullptr;
+    s_acc_q8 = 256;
     s_next_ms = BH_STAR_FIRST_MS;
 }
 
@@ -56,6 +127,8 @@ void bh_star_trigger(uint32_t now_ms)
 }
 
 bh_star_phase_t bh_star_phase(void) { return s_phase; }
+const bh_star_step_t *bh_star_current(void) { return s_cur; }
+uint8_t bh_star_flash(void) { return s_flash; }
 
 // ---------------------------------------------------------------------------
 
@@ -173,20 +246,35 @@ void bh_star_splat(uint16_t gain_q8)
 }
 
 // Test and demo hook: place the event at a point on its path without running
-// the clock.  compare_host.py uses it so the star is covered by the same
-// bit-for-bit firmware/preview check as everything else.
-void bh_star_set_phase(float ph, uint8_t flash)
+// the clock.  It goes through the same interpolation the live path does, so
+// compare_host.py covers that too rather than only the baked steps.
+void bh_star_set_step_q8(int32_t q, uint8_t flash)
 {
-    s_cur = (ph < 0.0f) ? nullptr : step_at((int)(ph * (float)(STEPS - 1)));
+    if (q < 0) s_cur = nullptr;
+    else       set_step_q8((uint32_t)q);
     s_flash = flash;
 }
 
 // ---------------------------------------------------------------------------
 
+// Feed and relax share one decay so the light curve does not restart halfway.
+static uint16_t fall_now(uint32_t now_ms)
+{
+    const uint32_t span = BH_STAR_FEED_MS + BH_STAR_RELAX_MS;
+    const uint32_t f = fallback_q8(now_ms - s_peak_ms, span);
+    // Rescale so the curve lands exactly back at 1.0x when relax ends.  A
+    // t^(-5/3) tail is still 10% above baseline when the window closes, and
+    // dropping that in one frame reads as a flicker.
+    const uint32_t tail = kFallback[32];
+    const uint32_t n = (f > tail) ? ((f - tail) * 256u) / (256u - tail) : 0u;
+    return (uint16_t)(256 + ((uint32_t)(BH_STAR_PEAK_Q8 - 256) * n >> 8));
+}
+
 void bh_star_tick(uint32_t now_ms, bh_frame_t *f)
 {
     if (s_phase == BH_STAR_IDLE) {
         s_cur = nullptr;
+        s_acc_q8 = 256;
         if (now_ms >= s_next_ms) bh_star_trigger(now_ms);
         return;
     }
@@ -205,19 +293,27 @@ void bh_star_tick(uint32_t now_ms, bh_frame_t *f)
             s_t0 = now_ms;
             s_flash = 255;
             s_cur = nullptr;
+            s_peak_ms = now_ms + BH_STAR_DISRUPT_MS;
             BH_SLOG("bh_star: tidal disruption\n");
             return;
         }
-        s_cur = step_at((int)((uint64_t)dt * STEPS / BH_STAR_APPROACH_MS));
+        // Sub-step position, so a long approach glides instead of stepping.
+        set_step_q8((uint32_t)((uint64_t)dt * (uint64_t)((STEPS - 1) * 256)
+                               / BH_STAR_APPROACH_MS));
         return;
     }
     case BH_STAR_DISRUPT:
         s_flash = (uint8_t)(dt >= BH_STAR_DISRUPT_MS ? 0
                             : 255 - (255 * dt) / BH_STAR_DISRUPT_MS);
+        // The accretion rate climbs to its peak as the star comes apart.
+        s_acc_q8 = (uint16_t)(256 + (uint32_t)(BH_STAR_PEAK_Q8 - 256) *
+                              (dt >= BH_STAR_DISRUPT_MS ? BH_STAR_DISRUPT_MS : dt)
+                              / BH_STAR_DISRUPT_MS);
         if (dt >= BH_STAR_DISRUPT_MS) { s_phase = BH_STAR_FEED; s_t0 = now_ms; }
         return;
 
     case BH_STAR_FEED: {
+        s_acc_q8 = fall_now(now_ms);
         if (dt >= BH_STAR_FEED_MS) { s_phase = BH_STAR_RELAX; s_t0 = now_ms; return; }
         // Hand the debris to the ordinary stream machinery: it is lensed,
         // beamed and sheared by differential rotation with no extra code.
@@ -230,8 +326,10 @@ void bh_star_tick(uint32_t now_ms, bh_frame_t *f)
         return;
     }
     case BH_STAR_RELAX:
+        s_acc_q8 = fall_now(now_ms);
         if (dt >= BH_STAR_RELAX_MS) {
             s_phase = BH_STAR_IDLE;
+            s_acc_q8 = 256;
             s_next_ms = BH_STAR_PERIOD_MS ? now_ms + BH_STAR_PERIOD_MS
                                           : 0xFFFFFFFFu;   // 0 = one-shot
             BH_SLOG("bh_star: settled\n");

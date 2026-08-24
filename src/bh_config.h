@@ -119,19 +119,37 @@
 #define BH_STAR_FIRST_MS     20000u   // first one, after the hole has settled
 #endif
 #ifndef BH_STAR_PERIOD_MS
-#define BH_STAR_PERIOD_MS   180000u   // 0 disables repeats
+#define BH_STAR_PERIOD_MS        0u   // 0 = one star, once.  Set it to repeat.
 #endif
+
+// The whole event runs about 100 s.  The approach carries most of it because
+// that is where the lensing happens -- the images separating, brightening and
+// closing into the ring is the part worth watching, and the bake gives 192
+// steps to spend on it.  bh_star.cpp interpolates between them, so stretching
+// this out glides rather than stepping.
 #ifndef BH_STAR_APPROACH_MS
-#define BH_STAR_APPROACH_MS  14000u   // the long fall in, ending at the ring
+#define BH_STAR_APPROACH_MS  48000u   // the long fall in, ending at the ring
 #endif
 #ifndef BH_STAR_DISRUPT_MS
-#define BH_STAR_DISRUPT_MS     900u   // the flash
+#define BH_STAR_DISRUPT_MS    2400u   // the flash, and the rate climbing
 #endif
 #ifndef BH_STAR_FEED_MS
-#define BH_STAR_FEED_MS       9000u   // debris handed to the stream machinery
+#define BH_STAR_FEED_MS      18000u   // debris handed to the stream machinery
 #endif
 #ifndef BH_STAR_RELAX_MS
-#define BH_STAR_RELAX_MS     12000u   // the disk settles
+#define BH_STAR_RELAX_MS     32000u   // the disk cools back down
+#endif
+
+// Peak accretion-rate multiplier once the star is swallowed, Q8.  Real tidal
+// disruptions are blue transients: the debris circularises into a hot, briefly
+// near-Eddington flow, so the disk both brightens and climbs the shading ramp,
+// whose top end is the hot, blueshifted one.  1.9x is where the INNER disk
+// goes blue while the outer disk keeps its warm turbulent structure -- which
+// is the real radial temperature gradient, T ~ r^-3/4, showing itself.  Push
+// it to 2.3x and the whole disk saturates into a flat blue blob instead.
+// It decays from here as t^(-5/3).
+#ifndef BH_STAR_PEAK_Q8
+#define BH_STAR_PEAK_Q8        486u   // 1.9x
 #endif
 
 // --- sensor ring (PLAN_2 sec.6) ---------------------------------------------

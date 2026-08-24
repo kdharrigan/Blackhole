@@ -5,7 +5,7 @@
 
 // Content hash of every baked asset; printed at boot so a firmware image and
 // its LUTs can never be silently mismatched.
-#define BH_LUT_HASH        "4ed6d66a0483a439"
+#define BH_LUT_HASH        "632182b16e144912"
 
 #define BH_RENDER_W        240
 #define BH_RENDER_H        240

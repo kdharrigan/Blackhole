@@ -168,6 +168,10 @@ static void draw(uint32_t now)
 
 #if BH_STAR_EVENT
     bh_star_tick(now, &s_frame);
+    // A tidal disruption raises the accretion rate, which is the same lever
+    // the room lights pull -- so it costs nothing per pixel, and the disk
+    // climbs the shading ramp into its hot, blueshifted end on its own.
+    s_frame.fade_q8 = (uint16_t)((s_frame.fade_q8 * bh_star_accretion_q8()) >> 8);
 #endif
 
     bh_render_frame(&s_frame);

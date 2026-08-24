@@ -453,6 +453,12 @@ def bake_snd_ramp(amp_max, n=256):
     return out
 
 
+def _adist(a, b):
+    """Shortest angular distance between two angles, radians."""
+    d = abs(a - b) % (2.0 * np.pi)
+    return min(d, 2.0 * np.pi - d)
+
+
 def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
     """Bake where a distant star APPEARS as it falls toward the hole.
 
@@ -486,6 +492,7 @@ def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
 
     out = np.zeros((P.STAR_STEPS, 8), dtype=np.uint8)
     ref = None
+    prev_ang = [None, None]        # per slot, so a slot keeps its own image
     for k in range(P.STAR_STEPS):
         s = k / float(P.STAR_STEPS - 1)
         beta = np.radians(P.STAR_BETA0_DEG) * (1.0 - s) ** 1.4
@@ -532,23 +539,58 @@ def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
         groups = [(r, g) for r, g in groups if g.size]
         groups.sort(key=lambda t: -t[1].size)
 
-        for gi, (run, g) in enumerate(groups[:2]):
+        cand = []
+        for run, g in groups[:2]:
             frac = g.size / float(len(hit))
             b = int(np.clip(round(85.0 * np.sqrt(mag * frac)), 0, 255))
             if b == 0:
                 continue
-            rm = rr[g].mean()
-            am = np.angle(np.exp(1j * ang[g]).sum())
-            half = np.pi * len(run) / float(nb)          # half-extent, radians
+            cand.append((rr[g].mean(),
+                         np.angle(np.exp(1j * ang[g]).sum()),
+                         np.pi * len(run) / float(nb),      # half-extent, rad
+                         b))
+
+        # Put each image in the slot that was already following it.  Sorting by
+        # size instead lets the two images trade slots the moment their
+        # brightness ordering flips -- harmless when the firmware showed one
+        # baked step at a time, but it interpolates between steps now, and a
+        # swap would fling both images across the frame.
+        slot = [None, None]
+        if len(cand) == 2:
+            if prev_ang[0] is not None and prev_ang[1] is not None:
+                keep = _adist(cand[0][1], prev_ang[0]) + _adist(cand[1][1], prev_ang[1])
+                swap = _adist(cand[1][1], prev_ang[0]) + _adist(cand[0][1], prev_ang[1])
+                slot = [cand[1], cand[0]] if swap < keep else [cand[0], cand[1]]
+            else:
+                # The second image is appearing: whichever is closer to the one
+                # already on screen inherits its slot.
+                if (prev_ang[0] is not None and
+                        _adist(cand[1][1], prev_ang[0]) < _adist(cand[0][1], prev_ang[0])):
+                    slot = [cand[1], cand[0]]
+                else:
+                    slot = [cand[0], cand[1]]
+        elif len(cand) == 1:
+            j = 0
+            if prev_ang[1] is not None and (prev_ang[0] is None or
+                    _adist(cand[0][1], prev_ang[1]) < _adist(cand[0][1], prev_ang[0])):
+                j = 1
+            slot[j] = cand[0]
+
+        for gi, c in enumerate(slot):
+            if c is None:
+                continue
+            rm, am, half, b = c
+            prev_ang[gi] = am
             out[k, gi * 4 + 0] = int(np.clip(round(rm), 0, 255))
             out[k, gi * 4 + 1] = int(round(am / (2 * np.pi) * 256.0)) & 0xFF
             out[k, gi * 4 + 2] = int(np.clip(round(half / np.pi * 255.0), 0, 255))
             out[k, gi * 4 + 3] = b
 
         if verbose and (k % 48 == 0 or k == P.STAR_STEPS - 1):
-            spans = [round(np.pi * len(r) / nb * 57.3) for r, _ in groups[:2]]
+            spans = [round(np.degrees(c[2])) for c in slot if c is not None]
             print(f"    step {k:3d}/{P.STAR_STEPS} beta={np.degrees(beta):5.2f}deg "
-                  f"images={len(groups)} half-spans={spans} deg mag=x{mag:.1f}",
+                  f"images={sum(c is not None for c in slot)} "
+                  f"half-spans={spans} deg mag=x{mag:.1f}",
                   flush=True)
     return out
 

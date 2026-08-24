@@ -195,6 +195,10 @@ def render_indices(assets, meta, t_ms=0, lobes=None, gain_num=256):
     if have_glow:
         glow = ((ga[sa].astype(np.int32) * gr[sr].astype(np.int32)) >> 8)
         glow = (glow * int(meta['BH_GLOW_GAIN_Q8'])) >> 8
+        # The glow follows the software gain like everything else -- it dims
+        # with the screensaver fade and brightens with the accretion rate.
+        if gain_num != 256:
+            glow = (glow * gain_num) >> 8
     else:
         glow = None
 
@@ -259,15 +263,41 @@ def _c_table(name):
     return _c_cache[name]
 
 
-def splat_star(assets, idx, phase, flash=0, gain_num=256):
+def _lerp_step(star, q):
+    """Model set_step_q8(): the interpolated position along the baked path.
+
+    q is in 1/256ths of a step.  The firmware interpolates because the path is
+    192 discrete steps and the approach is long enough that showing them raw
+    makes the images hop."""
+    n = star.shape[0]
+    q = min(max(int(q), 0), (n - 1) * 256)
+    i, f = q >> 8, q & 0xFF
+    a, b = star[i].astype(np.int32), star[min(i + 1, n - 1)].astype(np.int32)
+    o = np.zeros(8, dtype=np.int32)
+    for j in range(2):
+        pb, nb_ = a[j * 4 + 3], b[j * 4 + 3]
+        src = b if not pb else (a if not nb_ else None)
+        for c in range(3):
+            if src is not None:
+                o[j * 4 + c] = src[j * 4 + c]
+            elif c == 1:                      # the angle wraps
+                d = int(np.int8(np.uint8(b[j * 4 + 1] - a[j * 4 + 1])))
+                o[j * 4 + 1] = np.uint8(a[j * 4 + 1] + ((d * f) >> 8))
+            else:
+                o[j * 4 + c] = np.uint8(a[j * 4 + c] +
+                                        (((b[j * 4 + c] - a[j * 4 + c]) * f) >> 8))
+        o[j * 4 + 3] = np.uint8(pb + (((nb_ - pb) * f) >> 8))
+    return o
+
+
+def splat_star(assets, idx, star_q, flash=0, gain_num=256):
     """Model bh_star_splat(): the tidal-disruption images drawn into the index
     buffer, additively and saturating, exactly as the firmware does.
 
     Every operation below is integer, in the same order and the same widths as
     src/bh_star.cpp, which is what makes the comparison bit-for-bit."""
     h, w = idx.shape
-    step = assets.star[min(int(phase * (assets.star.shape[0] - 1)),
-                           assets.star.shape[0] - 1)]
+    step = _lerp_step(assets.star, star_q)
     out = idx.astype(np.int32)
 
     prof = _c_table('kProfile')
@@ -354,9 +384,12 @@ def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0)):
 
 def render_frame(assets, meta, t_ms=0, lobes=None, upscale=2, gain_num=256,
                  dither=True, frame=0, snd_gain=0, star=None, star_flash=0):
+    """star is the position along the tidal-disruption path in 1/256ths of a
+    baked step -- the same units the firmware's set_step_q8() takes."""
     idx = render_indices(assets, meta, t_ms, lobes, gain_num)
     if star is not None or star_flash:
-        idx = splat_star(assets, idx, star if star is not None else 1.0,
+        last = (assets.star.shape[0] - 1) * 256
+        idx = splat_star(assets, idx, star if star is not None else last,
                          star_flash, gain_num)
     snd = render_acoustic(assets, meta, t_ms, snd_gain) if snd_gain else None
     off = (frame & 3, (frame * 3) & 3)      # animate the dither matrix offset
@@ -375,7 +408,7 @@ def main(argv=None):
     ap.add_argument('--zones', type=int, default=F.RING_ZONES)
     ap.add_argument('--gain', type=float, default=1.0, help='global fade gain 0..1')
     ap.add_argument('--star', type=float, default=None,
-                    help='tidal disruption path phase 0..1')
+                    help='tidal disruption path position, 0..1')
     ap.add_argument('--sound', type=float, default=0.0,
                     help='acoustic layer level 0..1 (what the mic drives)')
     ap.add_argument('--native', action='store_true', help='240x240, no upscale')
@@ -425,7 +458,8 @@ def main(argv=None):
                               gain_num=int(round(np.clip(a.gain, 0, 1) * 256)),
                               dither=a.dither, frame=i,
                               snd_gain=int(round(np.clip(a.sound, 0, 1) * 256)),
-                              star=a.star)
+                              star=(None if a.star is None else
+                                    int(a.star * (assets.star.shape[0] - 1) * 256)))
         img = P.rgb565_to_rgb8(packed)
         name = a.out if a.frames == 1 else f"{os.path.splitext(a.out)[0]}_{i:03d}.png"
         Image.fromarray(img).save(name)

@@ -241,7 +241,7 @@ geodesics that draw the disk, and they behave the way the geodesics say:
 | 7.34° | 1 | 82 | ×2.8 |
 | 4.14° | 2 | 132 and 93 | ×17.8 |
 | 1.54° | 2 | 118 and 103 | ×24.8 |
-| 0.00° | ring | 110 | (saturated) |
+| 0.00° | ring | 110 | ×478 |
 
 (Straight out of the bake log — `generate_lut.py` prints these as it walks the
 path.) The second image appears on its own, straddling the Einstein radius, and
@@ -272,11 +272,75 @@ benefit, not the reason.
 
 After the flash, the debris is handed to the ordinary stream machinery at the
 bezel angle the star arrived from — so it is lensed, beamed and sheared by
-differential rotation with no extra code, and the disk stays brighter for a
-while afterwards.
+differential rotation with no extra code.
 
-`-e demo` fires the first event 8 s after boot and repeats; the default build
-waits 20 s and then runs one every three minutes.
+#### Why the disk turns blue afterwards
+
+Because real ones do. Optically-selected tidal disruptions are *blue
+transients*: they sit at a roughly constant blackbody temperature of a few
+× 10⁴ K and stay blue as they fade, which is one of the things that
+distinguishes them from supernovae — those redden. The debris circularises into
+a compact, briefly near-Eddington flow far hotter than the quiescent disk, so
+the emission moves into the UV. X-ray-selected events are hotter still.
+
+Getting it on the panel took no new rendering. The shading ramp is indexed by
+`g·T·turb`, and its top end is the hot, blueshifted end, so raising the
+accretion rate walks the disk up the ramp on its own — the same one-multiply
+lever the room lights already pull:
+
+```c
+s_frame.fade_q8 = (s_frame.fade_q8 * bh_star_accretion_q8()) >> 8;
+```
+
+The rate climbs to 1.9× as the star comes apart, then decays as **t^(-5/3)** —
+the return rate of the most bound debris, and the reason TDE light curves have
+the shape they do. Measured on the state machine, peak to settled:
+
+| t after disruption | rate |
+|---:|---:|
+| 0 s | 1.90× |
+| 5 s | 1.54× |
+| 10 s | 1.35× |
+| 20 s | 1.16× |
+| 30 s | 1.08× |
+| 50 s | 1.00× |
+
+1.9× is deliberate rather than tuned by eye: it is where the *inner* disk goes
+blue while the outer disk keeps its warm turbulent structure, which is the real
+T ∝ r^-3/4 gradient showing itself. At 2.3× the whole disk saturates into a
+flat blue blob and the structure is gone. The curve is rescaled to land exactly
+back at 1.0× when relax ends — a t^(-5/3) tail is still ~10% high when the
+window closes, and dropping that in one frame reads as a flicker.
+
+#### Pacing
+
+One star, once. The whole event runs about 100 s, and the approach carries
+half of it, because the approach is where the lensing happens:
+
+| act | duration |
+|---|---:|
+| approach | 48 s |
+| disruption | 2.4 s |
+| feed | 18 s |
+| relax | 32 s |
+
+The bake gives 192 steps to spend on the approach; at 48 s and ~14 fps that is
+three or four frames per step, which is enough to see the images hop. So the
+firmware interpolates between steps — four lerps, with the angle taking the
+short way round. That is only safe because the bake keeps each image in the
+same slot from step to step: the first version sorted the pair by brightness,
+and when their ordering flipped the two images traded slots. Showing one baked
+step at a time that was invisible; interpolating, it flung both images across
+the frame at 19 px per frame. With slots pinned, the largest frame-to-frame
+move is 6 px, in six frames out of 686 — real motion near maximum
+magnification, where the images genuinely do move fast.
+
+`test/host_star` runs the state machine on the workstation and prints the
+timeline, which is how all of the above is checked — none of it is visible in a
+still frame.
+
+`-e demo` fires it 8 s after boot instead of 20 s. `-DBH_STAR_PERIOD_MS=180000`
+makes it repeat.
 
 ### Ambient light drives the accretion rate
 

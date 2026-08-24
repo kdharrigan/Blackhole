@@ -20,6 +20,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "bh_render.h"
+#include "bh_assets.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,9 +52,20 @@ void bh_star_splat(uint16_t gain_q8);
 
 bh_star_phase_t bh_star_phase(void);
 
-// Place the event at a point on its baked path (0..1), or -1 for none, and set
-// the disruption flash directly.  For the host comparison and for demos.
-void bh_star_set_phase(float ph, uint8_t flash);
+// What the event is showing right now: the interpolated pair of arcs, or null.
+// For test/host_star, which checks the timeline the still frames cannot show.
+const bh_star_step_t *bh_star_current(void);
+uint8_t bh_star_flash(void);
+
+// The accretion-rate multiplier the event is currently driving, Q8.  256 when
+// nothing is happening; it peaks as the star comes apart and decays as
+// t^(-5/3) afterwards.  Multiply it into the renderer's software gain.
+uint16_t bh_star_accretion_q8(void);
+
+// Place the event at a point on its path -- q is in 1/256ths of a baked step,
+// negative for none -- and set the disruption flash directly.  Goes through
+// the same interpolation the live path does, so the host comparison covers it.
+void bh_star_set_step_q8(int32_t q, uint8_t flash);
 
 #ifdef __cplusplus
 }

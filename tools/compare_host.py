@@ -44,14 +44,19 @@ def main(argv):
              (7777.0, 137.0, 0, None, 0),
              (600.0, None, 256, None, 0), (2100.0, None, 140, None, 0),
              (5000.0, 45.0, 256, None, 0),
-             # the tidal disruption: one image, two images, the Einstein ring,
-             # and the flash -- each over sky and over the disk.
-             (900.0, None, 0, 0.0, 0), (900.0, None, 0, 0.40, 0),
-             (900.0, None, 0, 0.72, 0), (3000.0, None, 0, 1.0, 0),
-             (3000.0, 45.0, 128, 0.85, 0), (3000.0, None, 0, 1.0, 200),
+             # The tidal disruption: one image, two images, the ring, and the
+             # flash -- over sky and over the disk.  Positions are in 1/256ths
+             # of a baked step, and the odd ones land BETWEEN steps, which is
+             # what puts the interpolation under the same check.
+             (900.0, None, 0, 0, 0), (900.0, None, 0, 19_600, 0),
+             (900.0, None, 0, 24_000, 0), (900.0, None, 0, 35_129, 0),
+             (3000.0, None, 0, 48_896, 0), (3000.0, 45.0, 128, 41_500, 0),
+             (3000.0, None, 0, 48_896, 200),
              # mid-fade: the star has to dim with the scene, not through it
-             (3000.0, None, 0, 1.0, 0, 96), (900.0, None, 0, 0.40, 0, 160),
-             (3000.0, None, 96, None, 0, 64)]
+             (3000.0, None, 0, 48_896, 0, 96), (900.0, None, 0, 19_600, 0, 160),
+             (3000.0, None, 96, None, 0, 64),
+             # the post-disruption accretion surge drives the gain over 1.0
+             (3000.0, None, 0, 48_896, 0, 538), (5000.0, 45.0, 0, None, 0, 420)]
 
     cc = hostcc.find()
     if cc is None:
@@ -69,13 +74,13 @@ def main(argv):
         t, lamp, sg, star, flash = case[:5]
         fade = case[5] if len(case) > 5 else 256
         tag = (f"{int(t)}_{'none' if lamp is None else int(lamp)}_{sg}"
-               f"_{'n' if star is None else int(star * 100)}_{flash}_{fade}")
+               f"_{'n' if star is None else star}_{flash}_{fade}")
         raw = os.path.join(ROOT, 'build_host', f'frame_{tag}.raw')
         cmd = [BIN, str(int(t)), raw, os.path.join(ROOT, 'assets')]
         lobes = []
         cmd += [str(lamp) if lamp is not None else '0',
                 '1.0' if lamp is not None else '0.0', str(sg),
-                str(star if star is not None else -1.0), str(flash),
+                str(star if star is not None else -1), str(flash),
                 str(fade)]
         if lamp is not None:
             lobes = [F.Lobe(np.radians(lamp), 1.0, 0.95)]
@@ -92,7 +97,7 @@ def main(argv):
         d = np.abs(P.rgb565_to_rgb8(got).astype(int) -
                    P.rgb565_to_rgb8(want).astype(int))
         print(f"  t={t:7.0f} lamp={str(lamp):>5} snd={sg:3d} "
-              f"star={'  -' if star is None else f'{star:.2f}'} fl={flash:3d} "
+              f"star={'    -' if star is None else f'{star:5d}'} fl={flash:3d} "
               f"fade={fade:3d} : "
               f"exact {pct:6.2f}%   "
               f"max channel delta {d.max():3d}   mean {d.mean():.4f}")

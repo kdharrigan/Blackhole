@@ -32,6 +32,9 @@ TASKS = {
                 [[PY, 'tools/test_physics.py']]),
     'compare': ("firmware C vs preview.py, bit for bit  (needs a C++ compiler)",
                 [[PY, 'tools/compare_host.py']]),
+    'star':    ("the tidal-disruption timeline: one event, its pacing, and the "
+                "t^(-5/3) light curve  (needs a C++ compiler)",
+                [[PY, 'tools/check_star.py']]),
     'check':   ("the offline acceptance criteria",
                 [[PY, 'tools/check_acceptance.py']]),
     'syntax':  ("type-check the Arduino-dependent sources  (needs a C++ compiler)",
@@ -43,7 +46,7 @@ TASKS = {
 }
 
 GROUPS = {
-    'all-checks': ['test', 'compare', 'check', 'syntax'],
+    'all-checks': ['test', 'compare', 'star', 'check', 'syntax'],
 }
 
 SKIPPED = 77     # a task that could not run; not a pass and not a failure
