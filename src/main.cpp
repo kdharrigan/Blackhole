@@ -58,6 +58,12 @@
 #ifndef BH_SYNTHETIC_AUDIO
 #define BH_SYNTHETIC_AUDIO 0
 #endif
+#ifndef BH_AUDIO_FORCE_SYNTH
+#define BH_AUDIO_FORCE_SYNTH 0
+#endif
+#ifndef BH_AUDIO_PROBE
+#define BH_AUDIO_PROBE 0
+#endif
 
 void setup()
 {
@@ -111,6 +117,15 @@ void setup()
 #endif
 
 #if BH_ACOUSTIC
+#if BH_AUDIO_FORCE_SYNTH
+    // Deliberately skip the hardware, so the acoustic layer can be judged while
+    // the microphone is broken.  Announced loudly: a synthetic clap on a timer
+    // looks exactly like a working mic, and mistaking one for the other costs
+    // more time than having no sound at all.
+    Serial.println("bh_audio: FORCED synthetic -- the real microphone is NOT read");
+    bh_audio_use_synthetic(0.05f, true);
+    bh_audio_init();
+#else
     // Real microphone FIRST, synthetic only as a fallback.  Forcing synthetic
     // up front produced a clap every six seconds that looks exactly like a
     // working mic on a timer, which is worse than no sound at all -- you cannot
@@ -122,6 +137,10 @@ void setup()
         bh_audio_init();
 #endif
     }
+#if BH_AUDIO_PROBE
+    bh_audio_probe();
+#endif
+#endif
 #endif
 
     if (!screensaver_init()) {

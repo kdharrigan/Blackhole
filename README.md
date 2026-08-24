@@ -95,6 +95,43 @@ bake. To regenerate them (≈65 s): `py run.py bake`.
    into the table below.
 5. Set `-DBH_BRINGUP=0` and flash the screensaver.
 
+### The sound waves are missing
+
+The microphone is not switched off by anything — `bh_audio_init()` runs before
+the synthetic fallback, so a codec that answers wins. If the boot log says
+
+```
+bh_audio: ES7210, I2S 16000 Hz mono on DIN=15
+```
+
+then the real microphone is live and the synthetic clap is *not* running. If
+the HUD then shows `pk 0`, that is the raw peak sample straight out of the I2S
+read, and zero means the codec is handing back literal silence rather than a
+quiet room.
+
+Note what does *not* follow from a successful init: `write_regs()` only checks
+that each byte was ACKed, and a part sitting in reset ACKs everything. Build
+with `-DBH_AUDIO_PROBE=1` to read the registers back and dump the bus:
+
+```
+bh_audio probe ------------------------------------------
+  ES7210 registers: 0 of 24 differ, 0 unreadable
+  I2S: 2048 samples, 0 non-zero, peak 0
+  -> registers hold, I2S clocks, every sample is zero...
+```
+
+The two outcomes separate cleanly. Registers differing means the init table is
+wrong for this part. Registers holding with zero samples means it is configured
+but not converting — MCLK, the slot format (an ES7210 is a four-channel part
+and may want TDM rather than two-slot Philips), or the analog front end still
+powered down.
+
+To watch the rest of the scene while that is unresolved,
+`-DBH_AUDIO_FORCE_SYNTH=1` drives the acoustic layer from a synthetic clap. It
+announces itself at boot, deliberately: a clap on a timer looks exactly like a
+working microphone, and mistaking one for the other costs more time than having
+no sound at all.
+
 ### It boots, and the screen stays black
 
 That is the screensaver waiting. It is *not* armed at boot — the panel is black

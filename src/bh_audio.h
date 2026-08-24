@@ -48,6 +48,12 @@ uint16_t bh_audio_gain(uint32_t now_ms);
 // for exercising the visual with no codec fitted.
 void bh_audio_use_synthetic(float level, bool pulse);
 
+// Read the codec's registers back and report what is actually on the I2S bus.
+// Build with -DBH_AUDIO_PROBE=1.  Exists because "the codec ACKed every write"
+// and "every sample is zero" are both true at once on this board, and only a
+// readback separates a bad register table from a clocking problem.
+void bh_audio_probe(void);
+
 // True when the level is coming from the synthetic generator rather than the
 // microphone.  The HUD prints it, because a synthetic clap on a fixed cycle is
 // otherwise indistinguishable from a working mic.

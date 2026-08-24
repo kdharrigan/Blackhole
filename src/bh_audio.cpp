@@ -202,6 +202,81 @@ const bh_audio_state_t *bh_audio_state(void) { return &s_st; }
 
 bool bh_audio_is_synthetic(void) { return s_synthetic; }
 
+// ---------------------------------------------------------------------------
+
+static uint8_t read_reg(uint8_t addr, uint8_t reg, bool *ok)
+{
+    Wire.beginTransmission(addr);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) { *ok = false; return 0; }
+    if (Wire.requestFrom((int)addr, 1) != 1) { *ok = false; return 0; }
+    *ok = true;
+    return (uint8_t)Wire.read();
+}
+
+void bh_audio_probe(void)
+{
+    Serial.println("bh_audio probe ------------------------------------------");
+
+    // 1. Did the register writes actually take?  write_regs() only checks that
+    //    every byte was ACKed, and a part sitting in reset will ACK all day --
+    //    which is why "ES7210 initialised" and "pk 0" can both be true.
+    int differ = 0, unread = 0, checked = 0;
+    for (size_t i = 0; i < ES7210_MIC_INIT_LEN; i++) {
+        const uint8_t r = ES7210_MIC_INIT[i].reg;
+        const uint8_t w = ES7210_MIC_INIT[i].val;
+        if (r == 0x00) continue;          // reset/start strobe, not held state
+        bool ok = false;
+        const uint8_t got = read_reg(ES7210_ADDR, r, &ok);
+        checked++;
+        if (!ok) { unread++; continue; }
+        if (got != w) {
+            Serial.printf("  reg 0x%02X: wrote 0x%02X, reads back 0x%02X\n", r, w, got);
+            differ++;
+        }
+    }
+    Serial.printf("  ES7210 registers: %d of %d differ, %d unreadable\n",
+                  differ, checked, unread);
+
+    // 2. What is actually arriving on the I2S bus?
+    long peak = 0, nonzero = 0, total = 0;
+    if (s_st.active && !s_synthetic && s_rx) {
+        for (int t = 0; t < 16; t++) {
+            static int16_t buf[128];
+            size_t got = 0;
+            if (i2s_channel_read(s_rx, buf, sizeof buf, &got, 100) != ESP_OK) continue;
+            const size_t n = got / sizeof(int16_t);
+            total += (long)n;
+            for (size_t i = 0; i < n; i++) {
+                const long v = buf[i] < 0 ? -(long)buf[i] : (long)buf[i];
+                if (v) nonzero++;
+                if (v > peak) peak = v;
+            }
+        }
+    }
+    Serial.printf("  I2S: %ld samples, %ld non-zero, peak %ld\n",
+                  total, nonzero, peak);
+    Serial.printf("  pins: MCLK=%d BCLK=%d LRCK=%d DIN=%d at %d Hz\n",
+                  I2S_PIN_MCLK, I2S_PIN_BCLK, I2S_PIN_LRCK, I2S_PIN_DIN,
+                  AUDIO_SAMPLE_RATE);
+
+    // 3. Say what the two outcomes mean, so the log is the diagnosis.
+    if (differ > 0)
+        Serial.println("  -> the init table is not taking. Wrong register map for "
+                       "this part,\n     or it is being held in reset.");
+    else if (total == 0)
+        Serial.println("  -> no I2S data at all. The channel is not running.");
+    else if (nonzero == 0)
+        Serial.println("  -> registers hold, I2S clocks, every sample is zero. The "
+                       "codec is\n     configured but not converting: suspect MCLK "
+                       "(pin or absent), the\n     slot format (an ES7210 is a "
+                       "4-channel part and may need TDM rather\n     than 2-slot "
+                       "Philips), or the analog front end still powered down.");
+    else
+        Serial.println("  -> the microphone is delivering samples.");
+    Serial.println("---------------------------------------------------------");
+}
+
 uint16_t bh_audio_gain(uint32_t now_ms)
 {
     if (!s_st.active) return 0;
