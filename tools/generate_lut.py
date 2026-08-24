@@ -539,6 +539,25 @@ def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
         groups = [(r, g) for r, g in groups if g.size]
         groups.sort(key=lambda t: -t[1].size)
 
+        # A lensed pair is ALWAYS on opposite sides of the lens -- that is what
+        # a lens does, and the bake confirms it: r+ * r- == rE^2 to within 1%.
+        # So two runs less than a right angle apart are not two images, they
+        # are ONE image that a gap in the azimuth binning cut in half.  Taking
+        # the two largest runs as "the pair" put both slots on the same side
+        # for eight consecutive steps and dropped the real second image
+        # completely -- two blobs at identical radius 13 degrees apart, and
+        # nothing opposite them.  Merge by side, then take the two sides.
+        if groups:
+            seed = np.angle(np.exp(1j * ang[groups[0][1]]).sum())
+            sides = [[], []]
+            for run, g in groups:
+                am = np.angle(np.exp(1j * ang[g]).sum())
+                sides[0 if _adist(am, seed) < np.pi / 2 else 1].append((run, g))
+            groups = [(sum((r for r, _ in s), []),
+                       np.concatenate([g for _, g in s]))
+                      for s in sides if s]
+            groups.sort(key=lambda t: -t[1].size)
+
         cand = []
         for run, g in groups[:2]:
             frac = g.size / float(len(hit))

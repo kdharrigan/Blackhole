@@ -302,6 +302,36 @@ path.) The second image appears on its own, straddling the Einstein radius, and
 the pair closes onto the ring at r = 110 px as the source crosses behind the
 hole. None of that is scripted.
 
+#### It is one star. The second image is the lens.
+
+A black hole bends light around *both* sides of itself, so a single source
+behind it is seen twice: a brighter image outside the Einstein radius, and a
+fainter, inverted one inside it, on the exactly opposite side. There is no
+second star anywhere in this project — `STAR_BETA0_DEG` describes one source
+falling in, and everything else is what the geodesics do to its light.
+
+The bake proves it, because point-mass lensing has two signatures neither the
+baker nor the renderer knows anything about:
+
+| | measured across the path |
+|---|---|
+| angular separation | 180.0° |
+| r₊ · r₋ vs r_E² | equal to within 1% |
+
+The second is the one worth staring at. `θ₊ · θ₊ = θ_E²` is the defining
+invariant of a point-mass lens, and it is nowhere in the code — the baker
+inverts the escape map with a KD-tree and reports whatever pixels it finds. The
+invariant falling out of the answer is the geodesic integrator agreeing with
+general relativity to 1% on a quantity nobody asked it about.
+
+`tools/check_star.py` asserts both, so an image pair that is not a real lensed
+pair fails the build rather than just looking odd. That caught a genuine bug:
+for eight consecutive steps, a gap in the azimuth binning cut one image in
+half, both slots landed on the same side — two blobs at identical radius 13°
+apart — and the real second image vanished. The pair is 180° apart *because
+that is what a lens does*, so runs less than a right angle apart are now merged
+as one image before the two sides are taken.
+
 Storing it took one primitive. Each of the 192 steps holds two **arcs** —
 radius, centre angle, half-extent, brightness, four bytes each. A point image
 is an arc with a near-zero span; the Einstein ring is an arc with a span of π.

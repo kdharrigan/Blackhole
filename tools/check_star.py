@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-check_star.py -- assert the tidal-disruption event's *timeline*.
+check_star.py -- assert the tidal disruption is real lensing, and paced.
 
 Nothing here is visible in a still frame: how long the star takes to fall in,
 whether it happens once or repeats, how smoothly the lensed images move between
@@ -55,11 +55,55 @@ def run():
     return list(csv.DictReader(io.StringIO('\n'.join(rows))))
 
 
+def check_pair_geometry(check):
+    """The two images have to be a real lensed pair, not two blobs.
+
+    A point-mass lens puts its two images on exactly opposite sides, with
+    theta+ * theta- == theta_E^2.  Neither relation is anywhere in the baker --
+    it inverts the escape map and reports what it finds -- so they are a
+    genuine check that the geodesics are doing the lensing, and they catch the
+    failure where one image gets split in half by a gap in the azimuth binning
+    and both slots land on the same side.
+    """
+    import numpy as np
+    d = np.fromfile(os.path.join(ROOT, 'assets', 'bh_star.bin'),
+                    dtype=np.uint8).reshape(-1, 8).astype(float)
+    both = (d[:, 3] > 0) & (d[:, 7] > 0)
+    if both.sum() < 8:
+        check(False, "two-image steps", f"only {int(both.sum())}")
+        return
+    r0, r1 = d[both, 0], d[both, 4]
+    sep = np.abs(d[both, 1] - d[both, 5]) / 256.0 * 360.0
+    sep = np.minimum(sep, 360.0 - sep)
+
+    worst = np.abs(sep - 180.0).max()
+    check(worst < 30.0, "images are opposite each other",
+          f"separation {sep.mean():.1f} deg mean, worst {180 - worst:.1f} "
+          f"(a lensed pair is 180)")
+
+    rE2 = (r0 * r1).mean()
+    ratio = r0 * r1 / rE2
+    off = np.abs(ratio - 1.0).max()
+    check(off < 0.10, "r+ * r- == rE^2",
+          f"holds to {off*100:.1f}%; implied rE {np.sqrt(rE2):.1f} px vs "
+          f"ring radius {d[-1, 0]:.0f} px")
+
+
 def main():
+    fails = []
+
+    def check(ok, label, detail):
+        print(f"  [{'PASS' if ok else 'FAIL'}] {label:<38} {detail}")
+        if not ok:
+            fails.append(label)
+
+    # These read the baked table, so they run with or without a compiler.
+    check_pair_geometry(check)
+
     cc = hostcc.find()
     if cc is None:
         print("SKIP -- " + hostcc.help_text().splitlines()[0])
-        return 77
+        return 1 if fails else 77
     build(cc)
     rows = run()
     if not rows:
@@ -70,13 +114,6 @@ def main():
     ph = [int(r['phase']) for r in rows]
     t = [int(r['t_ms']) for r in rows]
     acc = [int(r['acc_q8']) for r in rows]
-
-    fails = []
-
-    def check(ok, label, detail):
-        print(f"  [{'PASS' if ok else 'FAIL'}] {label:<34} {detail}")
-        if not ok:
-            fails.append(label)
 
     # 1. one star, once
     starts = [i for i in range(1, len(ph))
@@ -137,7 +174,7 @@ def main():
     if fails:
         print("FAIL -- " + ", ".join(fails))
         return 1
-    print("PASS -- the event runs once, glides, and its light curve lands clean")
+    print("PASS -- a real lensed pair, running once, gliding, landing clean")
     return 0
 
 

@@ -144,11 +144,10 @@ uint8_t bh_star_flash(void) { return s_flash; }
 // because the disk ramp is black below index ~32 and only useful above ~50 --
 // a physically-scaled halo lands entirely in the ramp's dead toe and renders
 // as nothing, which is what made the first attempt look like drawn wire.
-static const uint8_t kProfile[25] = {
-    10, 15, 22, 31, 44, 61, 82, 107, 137, 170, 205, 236, 255, 236, 205,
-    170, 137, 107, 82, 61, 44, 31, 22, 15, 10
+static const uint8_t kProfile[11] = {
+    13, 30, 63, 119, 195, 255, 195, 119, 63, 30, 13
 };
-#define BH_STAR_PROF_HALF 12
+#define BH_STAR_PROF_HALF 5
 
 // sin(turn), Q15, 256 cells plus a wrap entry.  Fixed point here is not a
 // micro-optimisation: it is what lets tools/compare_host.py hold the star to
