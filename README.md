@@ -358,6 +358,42 @@ path.) The second image appears on its own, straddling the Einstein radius, and
 the pair closes onto the ring at r = 110 px as the source crosses behind the
 hole. None of that is scripted.
 
+#### Is the star the right size?
+
+Roughly, yes — to about 40%. The scene's units are Schwarzschild radii, the
+camera sits at 60 r_s, and the source's angular radius is 0.32°, so it is a body
+of radius **0.335 r_s** at the hole's distance. What that corresponds to depends
+on the hole's mass:
+
+| M_BH | R_☉ / r_s | our star is | tidal radius for a Sun-like star |
+|---:|---:|---:|---:|
+| 10⁵ M_☉ | 2.36 | 0.14 R_☉ | 109 r_s |
+| 10⁶ M_☉ | 0.236 | **1.4 R_☉** | 24 r_s |
+| 3×10⁶ M_☉ | 0.079 | 4.3 R_☉ | 11 r_s |
+| 10⁷ M_☉ | 0.024 | 14 R_☉ | 5 r_s |
+
+So at 10⁶ M_☉ — squarely in the range where tidal disruptions are actually
+observed — this is an ordinary F-type main-sequence star. Nobody chose that; the
+angular size was picked so the images would resolve at 240×240.
+
+Against the hole it is small, and correctly so: 0.129× the shadow's radius,
+**1.7% of its area**. What makes it look larger on screen is magnification,
+which is the entire point — ×478 at the ring — plus the glow: the star's true
+image is 6.2 px across, and the splat profile is 11 px wide, so at minimum
+magnification it is drawn about 1.8× oversize.
+
+Two things are *not* faithful. The tidal radius for that pairing is ~34 r_s and
+the frame is only ±13 r_s, so a real star would come apart well before it
+entered shot — the disruption is timed to the visual passage behind the hole
+instead. (Less contradictory than it sounds: the screen axis is impact
+parameter, not distance, so a star disrupting at 34 r_s can legitimately show
+images at 12 r_s while it is nearly behind the hole.) And a genuine *background*
+star would be a point source some 10⁷ times smaller in angle — but that is not
+what this is.
+
+`STAR_SEARCH_DEG` in `tools/bh_physics.py` is the knob; 0.225 would make it
+exactly solar for a 10⁶ M_☉ hole.
+
 #### It is one star. The second image is the lens.
 
 A black hole bends light around *both* sides of itself, so a single source
