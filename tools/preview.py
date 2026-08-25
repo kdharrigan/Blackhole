@@ -301,7 +301,11 @@ def splat_star(assets, idx, star_q, flash=0, gain_num=256, star_i=0):
     src/bh_star.cpp, which is what makes the comparison bit-for-bit."""
     h, w = idx.shape
     path = assets.star[star_i % assets.star.shape[0]]
-    step = _lerp_step(path, star_q)
+    # star_q None models s_cur == nullptr: during the disruption the firmware
+    # stops drawing the lensed images entirely and shows only the expanding
+    # flash.  Substituting the last step here instead -- which this did -- put a
+    # ring on screen through the whole disruption that the device never draws.
+    step = None if star_q is None else _lerp_step(path, star_q)
     out = idx.astype(np.int32)
 
     prof = _c_table('kProfile')
@@ -347,9 +351,10 @@ def splat_star(assets, idx, star_q, flash=0, gain_num=256, star_i=0):
 
     if gain_num == 0:
         return idx
-    for i in range(2):
-        arc(int(step[i * 4]), int(step[i * 4 + 1]),
-            int(step[i * 4 + 2]), amp(int(step[i * 4 + 3])))
+    if step is not None:
+        for i in range(2):
+            arc(int(step[i * 4]), int(step[i * 4 + 1]),
+                int(step[i * 4 + 2]), amp(int(step[i * 4 + 3])))
     if flash:
         e = path[-1]
         arc(int(e[0]), int(e[1]), min(255, int(e[2]) + (255 - flash) // 4),
@@ -403,9 +408,7 @@ def render_frame(assets, meta, t_ms=0, lobes=None, upscale=2, gain_num=256,
     baked step -- the same units the firmware's set_step_q8() takes."""
     idx = render_indices(assets, meta, t_ms, lobes, gain_num)
     if star is not None or star_flash:
-        last = (assets.star.shape[1] - 1) * 256
-        idx = splat_star(assets, idx, star if star is not None else last,
-                         star_flash, gain_num, star_i)
+        idx = splat_star(assets, idx, star, star_flash, gain_num, star_i)
     snd = render_acoustic(assets, meta, t_ms, snd_gain) if snd_gain else None
     off = (frame & 3, (frame * 3) & 3)      # animate the dither matrix offset
     return blit(assets, idx, snd, upscale, dither, off)

@@ -541,6 +541,31 @@ magnification, where the images genuinely do move fast.
 timeline, which is how all of the above is checked — none of it is visible in a
 still frame.
 
+#### What the ring does when the star is eaten
+
+The ring is not an object — it is the *image* of the star. So when the star
+stops being a compact source, the image stops existing, and what replaces it
+comes from somewhere else entirely.
+
+Over the 2.4 s of `BH_STAR_DISRUPT_MS` the firmware drops the lensed images
+outright (`s_cur = nullptr`) and draws only an expanding flash: the last arc,
+its azimuthal half-extent growing 88° → 132° while its brightness falls 255 → 0.
+That is the finite-source effect run backwards. Peak magnification of a lensed
+source goes roughly as 2/ρ, so as the debris spreads, ρ climbs, the ring
+thickens and dims, and the caustic washes out. Meanwhile the accretion rate
+ramps 1.0× → 1.9× on the same clock, so the two cross over: the light stops
+arriving from *behind* the hole and starts arriving from *around* it.
+
+By the time the flash reaches zero there is no ring at all — only a disk
+running at 1.9× and cooling back down over the next 50 s, plus the debris
+stream entering at the bezel angle the star arrived from.
+
+Two things here are compressed rather than wrong. Real fallback takes weeks to
+months, not the 2.4 s + 18 s + 32 s the state machine allows it. And the debris
+of a real disruption does not lens into one neatly widening arc — the image
+smears in a way one arc primitive cannot represent. What is faithful is the
+*order*: ring, then flash, then no ring and a hot disk.
+
 #### Thirty of them
 
 The bake holds **30 distinct paths**, not one. They differ in source size

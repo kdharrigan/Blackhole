@@ -61,6 +61,11 @@ def main(argv):
              # other paths from the population: different source sizes, entry
              # directions and closest approaches, so the comparison is not
              # standing entirely on path 0.
+             # The disruption itself: no current step, flash only.  This is
+             # what the panel shows for the 2.4 s the star is coming apart,
+             # and until now the preview drew a full ring through all of it.
+             (3000.0, None, 0, None, 255), (3000.0, None, 0, None, 128),
+             (3000.0, None, 0, None, 40, 256, 11),
              (900.0, None, 0, 48_896, 0, 256, 7),
              (900.0, None, 0, 31_000, 0, 256, 13),
              (3000.0, None, 0, 48_896, 0, 256, 21),
