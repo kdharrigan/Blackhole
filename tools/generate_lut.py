@@ -459,8 +459,58 @@ def _adist(a, b):
     return min(d, 2.0 * np.pi - d)
 
 
-def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
-    """Bake where a distant star APPEARS as it falls toward the hole.
+def star_population(n, seed):
+    """Draw n distinct infalling stars.
+
+    Varying the SIZE is not decoration: a bigger source washes out the caustic,
+    so its peak magnification falls (roughly 2/rho) and its Einstein ring comes
+    out thicker.  The differences between these thirty are therefore the lens
+    responding to the source, not thirty tweaks to a drawing.
+
+    beta_min is the closest projected approach.  Not every encounter is
+    perfectly aligned, and the ones that are not never close their arcs into a
+    full ring -- which is what most real ones look like.
+    """
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        out.append(dict(
+            # log-uniform in size: 0.18..0.55 deg is 0.8..2.4 solar radii for a
+            # 1e6 Msun hole, viewed from the scene's 60 r_s.
+            rho_deg=float(np.exp(rng.uniform(np.log(0.18), np.log(0.55)))),
+            beta0_deg=float(rng.uniform(9.0, 14.0)),
+            beta_min_deg=float(rng.uniform(0.0, 0.7)),
+            psi0=float(rng.uniform(0.0, 2.0 * np.pi)),
+            sweep=float(rng.uniform(1.2, 3.2) * rng.choice([-1.0, 1.0])),
+        ))
+    return out
+
+
+def bake_star_paths(cam, sky_dir, escaped, w, h, n_stars, seed, verbose=True):
+    """Bake n paths, sharing one KD-tree over the escape map."""
+    from scipy.spatial import cKDTree
+
+    idx = np.nonzero(escaped)[0]
+    pop = star_population(n_stars, seed)
+    if idx.size == 0:
+        return np.zeros((n_stars, P.STAR_STEPS, 8), dtype=np.uint8), pop
+    tree = cKDTree(sky_dir[idx])
+    out = np.zeros((n_stars, P.STAR_STEPS, 8), dtype=np.uint8)
+    for i, prm in enumerate(pop):
+        out[i] = _bake_one_star(tree, idx, cam, w, h, prm)
+        if verbose:
+            nz = int((out[i, :, 3] > 0).sum())
+            ring = int(out[i, :, 2].max())
+            print(f"    star {i:2d}/{n_stars}  rho {prm['rho_deg']:.2f} deg  "
+                  f"beta {prm['beta0_deg']:5.2f}->{prm['beta_min_deg']:.2f}  "
+                  f"sweep {prm['sweep']:+.1f} rad  "
+                  f"visible {nz:3d}/{P.STAR_STEPS} steps  "
+                  f"widest arc {ring/255.0*180:5.1f} deg", flush=True)
+    return out, pop
+
+
+def _bake_one_star(tree, idx, cam, w, h, prm):
+    """Bake where one distant star APPEARS as it falls toward the hole.
 
     Rather than approximating the lens, this inverts the escape map: the trace
     already knows which sky direction every pixel sees, so a KD-tree over those
@@ -480,23 +530,24 @@ def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
     special case and no threshold deciding between "circle" and "dot" -- which
     is what made the ring render as drawn geometry rather than as light.
     """
-    from scipy.spatial import cKDTree
-
-    idx = np.nonzero(escaped)[0]
-    if idx.size == 0:
-        return np.zeros((P.STAR_STEPS, 8), dtype=np.uint8)
-    tree = cKDTree(sky_dir[idx])
     bh_dir = -cam.pos / np.linalg.norm(cam.pos)
-    reach = np.radians(P.STAR_SEARCH_DEG)
+    reach = np.radians(prm['rho_deg'])
     cx, cy = w * 0.5, h * 0.5
+    b0 = np.radians(prm['beta0_deg'])
+    bmin = np.radians(prm['beta_min_deg'])
+    # Brightness scales with the square root of flux, and flux is area times
+    # magnification -- so a source of radius rho is sqrt(area) = rho brighter
+    # at the same magnification.  Without this every star peaks identically and
+    # the size variation only shows in the geometry.
+    amp = prm['rho_deg'] / 0.32
 
     out = np.zeros((P.STAR_STEPS, 8), dtype=np.uint8)
     ref = None
     prev_ang = [None, None]        # per slot, so a slot keeps its own image
     for k in range(P.STAR_STEPS):
         s = k / float(P.STAR_STEPS - 1)
-        beta = np.radians(P.STAR_BETA0_DEG) * (1.0 - s) ** 1.4
-        psi = P.STAR_SWEEP_RAD * s
+        beta = bmin + (b0 - bmin) * (1.0 - s) ** 1.4
+        psi = prm['psi0'] + prm['sweep'] * s
         d = (bh_dir * np.cos(beta) +
              (np.cos(psi) * cam.up + np.sin(psi) * cam.right) * np.sin(beta))
         d /= np.linalg.norm(d)
@@ -561,7 +612,7 @@ def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
         cand = []
         for run, g in groups[:2]:
             frac = g.size / float(len(hit))
-            b = int(np.clip(round(85.0 * np.sqrt(mag * frac)), 0, 255))
+            b = int(np.clip(round(85.0 * amp * np.sqrt(mag * frac)), 0, 255))
             if b == 0:
                 continue
             cand.append((rr[g].mean(),
@@ -605,12 +656,6 @@ def bake_star_path(cam, sky_dir, escaped, w, h, verbose=True):
             out[k, gi * 4 + 2] = int(np.clip(round(half / np.pi * 255.0), 0, 255))
             out[k, gi * 4 + 3] = b
 
-        if verbose and (k % 48 == 0 or k == P.STAR_STEPS - 1):
-            spans = [round(np.degrees(c[2])) for c in slot if c is not None]
-            print(f"    step {k:3d}/{P.STAR_STEPS} beta={np.degrees(beta):5.2f}deg "
-                  f"images={sum(c is not None for c in slot)} "
-                  f"half-spans={spans} deg mag=x{mag:.1f}",
-                  flush=True)
     return out
 
 
@@ -728,6 +773,7 @@ def write_meta(cfg, digest, x_max, fmax, omega, sizes):
 #define BH_SND_RAMP_BYTES  {sizes['snd_ramp']}u
 #define BH_STAR_BYTES      {sizes['star']}u
 #define BH_STAR_STEPS      {P.STAR_STEPS}u
+#define BH_STAR_COUNT      {cfg.n_stars}u
 
 // Keplerian rate per LUT radius index, Q16 u8-phase-steps per millisecond.
 static const uint32_t bh_omega_q[256] = {{
@@ -751,6 +797,12 @@ def main(argv=None):
                     help='sub-samples per side inside the photon-ring annulus')
     ap.add_argument('--seed', type=int, default=1234)
     ap.add_argument('--star-seed', type=int, default=7)
+    ap.add_argument('--n-stars', type=int, default=P.STAR_N_PATHS,
+                    help='how many distinct infalling stars to bake; the '
+                         'firmware picks one at random per event (default %d)'
+                         % P.STAR_N_PATHS)
+    ap.add_argument('--star-pop-seed', type=int, default=20260824,
+                    help='seed for the population of star paths')
     ap.add_argument('--isco-period', type=int, default=3000,
                     help='wall-clock ms for one ISCO orbit (aesthetic).  9000 '
                          'is physically no more correct than 3000 and reads as '
@@ -802,6 +854,7 @@ def main(argv=None):
     cfg.turb_phi_scale = a.turb_phi_scale
     cfg.snd_period = a.snd_period
     cfg.n_traj = a.n_traj
+    cfg.n_stars = a.n_stars
 
     t0 = time.time()
     x_max = shading_x_max()
@@ -836,8 +889,9 @@ def main(argv=None):
           f"{int((snd_lut[:, :, 1] & 0x7F).astype(bool).sum())} lit px, "
           f"{int((snd_lut[:, :, 1] >> 7).sum())} plunging px")
 
-    print("[8/8] tidal disruption path")
-    star = bake_star_path(cam, star_map[0], star_map[1], a.w, a.h)
+    print(f"[8/8] tidal disruptions -- {a.n_stars} stars")
+    star, star_pop = bake_star_paths(cam, star_map[0], star_map[1],
+                                     a.w, a.h, a.n_stars, a.star_pop_seed)
 
     omega = bake_omega(a.isco_period)
 

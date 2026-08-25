@@ -541,8 +541,34 @@ magnification, where the images genuinely do move fast.
 timeline, which is how all of the above is checked — none of it is visible in a
 still frame.
 
-`-e demo` fires it 8 s after boot instead of 20 s. `-DBH_STAR_PERIOD_MS=180000`
-makes it repeat.
+#### Thirty of them
+
+The bake holds **30 distinct paths**, not one. They differ in source size
+(0.18°–0.55°, which is 0.8–2.4 R_☉ at 10⁶ M_☉), entry direction, sweep
+direction, and closest projected approach — so some close into a full Einstein
+ring and some only ever reach a pair of arcs, which is what most real
+encounters look like. 46 KB of flash, and the firmware costs nothing extra: the
+path index is an offset into the same table.
+
+Size is not decoration. A larger source washes out the caustic, so its peak
+magnification falls and its ring comes out thicker — the spread between these
+thirty is the lens responding to the source, not thirty hand-tuned drawings.
+Measured across the population, the widest arc runs from 15° to 105°.
+
+One star at a time, drawn at random, avoiding the last four so repeats are not
+obvious. The gap is random too — `BH_STAR_GAP_MIN_MS`..`BH_STAR_GAP_MAX_MS`,
+45 s to 4 minutes by default — because a fixed interval reads as a machine
+cycling, which is the opposite of what a rare event should feel like. The RNG
+is seeded from `esp_random()` at boot, so two boards do not show the same
+sequence.
+
+`tools/check_star.py` now holds *every* path to the lensing invariants, not
+just the first: across all thirty, the images stay within 11° of opposite and
+`r₊·r₋ = r_E²` holds to 4.4%. It also asserts the population actually varies —
+otherwise "30 stars" is one star thirty times.
+
+`-e demo` fires the first 8 s after boot. `-DBH_STAR_ONE_SHOT=1` goes back to a
+single star.
 
 ### Ambient light drives the accretion rate
 

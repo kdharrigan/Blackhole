@@ -118,8 +118,19 @@
 #ifndef BH_STAR_FIRST_MS
 #define BH_STAR_FIRST_MS     20000u   // first one, after the hole has settled
 #endif
-#ifndef BH_STAR_PERIOD_MS
-#define BH_STAR_PERIOD_MS        0u   // 0 = one star, once.  Set it to repeat.
+// The bake holds BH_STAR_COUNT distinct paths -- different source sizes,
+// entry directions and closest approaches -- and one is drawn at random per
+// event, avoiding the last four so repeats are not obvious.  The gap between
+// them is random too: a fixed interval reads as a machine cycling, which is
+// the opposite of what a rare event should feel like.
+#ifndef BH_STAR_GAP_MIN_MS
+#define BH_STAR_GAP_MIN_MS   45000u
+#endif
+#ifndef BH_STAR_GAP_MAX_MS
+#define BH_STAR_GAP_MAX_MS  240000u
+#endif
+#ifndef BH_STAR_ONE_SHOT
+#define BH_STAR_ONE_SHOT         0    // 1 = a single star, then never again
 #endif
 
 // The whole event runs about 100 s.  The approach carries most of it because

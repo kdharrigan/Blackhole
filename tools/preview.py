@@ -77,8 +77,11 @@ class Assets:
         self.snd_front = np.fromfile(os.path.join(ASSETS, 'bh_snd_front.bin'), np.uint8)
         self.snd_ramp = np.fromfile(os.path.join(ASSETS, 'bh_snd_ramp.bin'),
                                     np.uint8).reshape(-1, 3)
+        # (n_stars, steps, 8) -- the bake holds a population of paths and the
+        # firmware draws one per event.
         self.star = np.fromfile(os.path.join(ASSETS, 'bh_star.bin'),
-                                np.uint8).reshape(-1, 8)
+                                np.uint8).reshape(int(meta['BH_STAR_COUNT']),
+                                                  int(meta['BH_STAR_STEPS']), 8)
 
 
 # ==========================================================================
@@ -290,14 +293,15 @@ def _lerp_step(star, q):
     return o
 
 
-def splat_star(assets, idx, star_q, flash=0, gain_num=256):
+def splat_star(assets, idx, star_q, flash=0, gain_num=256, star_i=0):
     """Model bh_star_splat(): the tidal-disruption images drawn into the index
     buffer, additively and saturating, exactly as the firmware does.
 
     Every operation below is integer, in the same order and the same widths as
     src/bh_star.cpp, which is what makes the comparison bit-for-bit."""
     h, w = idx.shape
-    step = _lerp_step(assets.star, star_q)
+    path = assets.star[star_i % assets.star.shape[0]]
+    step = _lerp_step(path, star_q)
     out = idx.astype(np.int32)
 
     prof = _c_table('kProfile')
@@ -347,7 +351,7 @@ def splat_star(assets, idx, star_q, flash=0, gain_num=256):
         arc(int(step[i * 4]), int(step[i * 4 + 1]),
             int(step[i * 4 + 2]), amp(int(step[i * 4 + 3])))
     if flash:
-        e = assets.star[-1]
+        e = path[-1]
         arc(int(e[0]), int(e[1]), min(255, int(e[2]) + (255 - flash) // 4),
             amp(flash))
     return np.clip(out, 0, 255).astype(np.uint8)
@@ -393,14 +397,15 @@ def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0)):
 
 
 def render_frame(assets, meta, t_ms=0, lobes=None, upscale=2, gain_num=256,
-                 dither=True, frame=0, snd_gain=0, star=None, star_flash=0):
+                 dither=True, frame=0, snd_gain=0, star=None, star_flash=0,
+                 star_i=0):
     """star is the position along the tidal-disruption path in 1/256ths of a
     baked step -- the same units the firmware's set_step_q8() takes."""
     idx = render_indices(assets, meta, t_ms, lobes, gain_num)
     if star is not None or star_flash:
-        last = (assets.star.shape[0] - 1) * 256
+        last = (assets.star.shape[1] - 1) * 256
         idx = splat_star(assets, idx, star if star is not None else last,
-                         star_flash, gain_num)
+                         star_flash, gain_num, star_i)
     snd = render_acoustic(assets, meta, t_ms, snd_gain) if snd_gain else None
     off = (frame & 3, (frame * 3) & 3)      # animate the dither matrix offset
     return blit(assets, idx, snd, upscale, dither, off)
@@ -419,6 +424,8 @@ def main(argv=None):
     ap.add_argument('--gain', type=float, default=1.0, help='global fade gain 0..1')
     ap.add_argument('--star', type=float, default=None,
                     help='tidal disruption path position, 0..1')
+    ap.add_argument('--star-i', type=int, default=0,
+                    help='which of the baked star paths')
     ap.add_argument('--sound', type=float, default=0.0,
                     help='acoustic layer level 0..1 (what the mic drives)')
     ap.add_argument('--native', action='store_true', help='240x240, no upscale')
@@ -468,8 +475,9 @@ def main(argv=None):
                               gain_num=int(round(np.clip(a.gain, 0, 1) * 256)),
                               dither=a.dither, frame=i,
                               snd_gain=int(round(np.clip(a.sound, 0, 1) * 256)),
+                              star_i=a.star_i,
                               star=(None if a.star is None else
-                                    int(a.star * (assets.star.shape[0] - 1) * 256)))
+                                    int(a.star * (assets.star.shape[1] - 1) * 256)))
         img = P.rgb565_to_rgb8(packed)
         name = a.out if a.frames == 1 else f"{os.path.splitext(a.out)[0]}_{i:03d}.png"
         Image.fromarray(img).save(name)

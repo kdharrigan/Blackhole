@@ -6,6 +6,9 @@
 #include "bh_assets.h"
 #include "bh_feed.h"
 
+#ifdef ARDUINO
+#include <esp_random.h>
+#endif
 #include <math.h>
 #include <string.h>
 
@@ -26,6 +29,54 @@ static float s_theta = 0.0f;       // bezel angle the debris entered from
 static uint8_t s_flash = 0;        // disruption flash, 0..255
 static uint32_t s_peak_ms = 0;     // when the flash ended -- t0 of the fallback
 static uint16_t s_acc_q8 = 256;    // accretion-rate multiplier, Q8
+static uint8_t s_star = 0;         // which of the baked paths is falling in
+static uint32_t s_rng = 0x2F6E2B1u;
+static uint8_t s_recent[4];        // so the same star does not come round twice
+static uint8_t s_recent_n = 0;
+
+// xorshift32.  A real PRNG is overkill for choosing between thirty paths, but
+// rand() on this core is not seeded per boot and every unit would then show
+// the same stars in the same order.
+static uint32_t rnd(void)
+{
+    s_rng ^= s_rng << 13;
+    s_rng ^= s_rng >> 17;
+    s_rng ^= s_rng << 5;
+    return s_rng;
+}
+
+static uint32_t rnd_range(uint32_t lo, uint32_t hi)
+{
+    return (hi <= lo) ? lo : lo + rnd() % (hi - lo + 1u);
+}
+
+// Draw a star, avoiding the last few.  Pure uniform choice repeats often enough
+// to look broken: with thirty paths there is a 1-in-30 chance each time, so a
+// back-to-back repeat shows up about every half hour of running.
+static uint8_t pick_star(void)
+{
+    for (int tries = 0; tries < 8; tries++) {
+        const uint8_t s = (uint8_t)(rnd() % BH_STAR_COUNT);
+        bool seen = false;
+        for (uint8_t i = 0; i < s_recent_n; i++)
+            if (s_recent[i] == s) { seen = true; break; }
+        if (seen) continue;
+        if (s_recent_n < (uint8_t)(sizeof s_recent))
+            s_recent[s_recent_n++] = s;
+        else {
+            for (uint8_t i = 1; i < s_recent_n; i++) s_recent[i - 1] = s_recent[i];
+            s_recent[s_recent_n - 1] = s;
+        }
+        return s;
+    }
+    return (uint8_t)(rnd() % BH_STAR_COUNT);
+}
+
+static uint32_t next_gap_ms(void)
+{
+    if (BH_STAR_ONE_SHOT) return 0xFFFFFFFFu;
+    return rnd_range(BH_STAR_GAP_MIN_MS, BH_STAR_GAP_MAX_MS);
+}
 
 // tick() decides WHICH step is current; splat() draws it.  They have to be
 // separate calls because the render pass rewrites the whole index buffer, so
@@ -38,7 +89,8 @@ static inline const bh_star_step_t *step_at(int i)
 {
     if (i < 0) i = 0;
     if (i >= STEPS) i = STEPS - 1;
-    return (const bh_star_step_t *)(bh_star_data + (size_t)i * 8);
+    const size_t base = (size_t)s_star * (size_t)STEPS * 8u;
+    return (const bh_star_step_t *)(bh_star_data + base + (size_t)i * 8);
 }
 
 // The baked path is BH_STAR_STEPS discrete steps.  At the old 14 s approach
@@ -111,19 +163,40 @@ uint16_t bh_star_accretion_q8(void) { return s_acc_q8; }
 
 void bh_star_init(void)
 {
+#ifdef ARDUINO
+    // Seed per boot, or every unit runs the same thirty stars in the same
+    // order.  bh_star_seed() overrides it, which is how the host test gets a
+    // repeatable sequence out of the same code.
+    const uint32_t e = esp_random();
+    if (e) s_rng = e;
+#endif
     s_phase = BH_STAR_IDLE;
     s_flash = 0;
     s_cur = nullptr;
     s_acc_q8 = 256;
+    s_recent_n = 0;
+    s_star = pick_star();
     s_next_ms = BH_STAR_FIRST_MS;
 }
+
+void bh_star_seed(uint32_t seed)
+{
+    s_rng = seed ? seed : 1u;
+    s_recent_n = 0;
+    s_star = pick_star();
+}
+
+uint8_t bh_star_index(void) { return s_star; }
+
+void bh_star_select(uint8_t i) { s_star = (uint8_t)(i % BH_STAR_COUNT); }
 
 void bh_star_trigger(uint32_t now_ms)
 {
     if (s_phase != BH_STAR_IDLE) return;
     s_phase = BH_STAR_APPROACH;
     s_t0 = now_ms;
-    BH_SLOG("bh_star: a star is falling in\n");
+    BH_SLOG("bh_star: star %u of %u is falling in\n",
+            (unsigned)s_star, (unsigned)BH_STAR_COUNT);
 }
 
 bh_star_phase_t bh_star_phase(void) { return s_phase; }
@@ -360,9 +433,15 @@ void bh_star_tick(uint32_t now_ms, bh_frame_t *f)
         if (dt >= BH_STAR_RELAX_MS) {
             s_phase = BH_STAR_IDLE;
             s_acc_q8 = 256;
-            s_next_ms = BH_STAR_PERIOD_MS ? now_ms + BH_STAR_PERIOD_MS
-                                          : 0xFFFFFFFFu;   // 0 = one-shot
-            BH_SLOG("bh_star: settled\n");
+            const uint32_t gap = next_gap_ms();
+            s_next_ms = (gap == 0xFFFFFFFFu) ? gap : now_ms + gap;
+            if (gap != 0xFFFFFFFFu) {
+                s_star = pick_star();      // a different one next time
+                BH_SLOG("bh_star: settled -- next (star %u) in %u s\n",
+                        (unsigned)s_star, (unsigned)(gap / 1000u));
+            } else {
+                BH_SLOG("bh_star: settled -- one-shot, no more\n");
+            }
         }
         return;
 

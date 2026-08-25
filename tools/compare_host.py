@@ -37,7 +37,8 @@ def build(cc):
 def main(argv):
     del argv
     # (t_ms, lamp bezel angle or None, acoustic gain 0..256,
-    #  star path phase or None, disruption flash 0..255, fade Q8)
+    #  star path phase or None, disruption flash 0..255, fade Q8,
+    #  which baked star path)
     cases = [(0.0, None, 0, None, 0), (1500.0, None, 0, None, 0),
              (4321.0, None, 0, None, 0),
              (0.0, 45.0, 0, None, 0), (2000.0, 300.0, 0, None, 0),
@@ -56,7 +57,14 @@ def main(argv):
              (3000.0, None, 0, 48_896, 0, 96), (900.0, None, 0, 19_600, 0, 160),
              (3000.0, None, 96, None, 0, 64),
              # the post-disruption accretion surge drives the gain over 1.0
-             (3000.0, None, 0, 48_896, 0, 538), (5000.0, 45.0, 0, None, 0, 420)]
+             (3000.0, None, 0, 48_896, 0, 538), (5000.0, 45.0, 0, None, 0, 420),
+             # other paths from the population: different source sizes, entry
+             # directions and closest approaches, so the comparison is not
+             # standing entirely on path 0.
+             (900.0, None, 0, 48_896, 0, 256, 7),
+             (900.0, None, 0, 31_000, 0, 256, 13),
+             (3000.0, None, 0, 48_896, 0, 256, 21),
+             (3000.0, 45.0, 0, 40_000, 0, 256, 29)]
 
     cc = hostcc.find()
     if cc is None:
@@ -73,22 +81,23 @@ def main(argv):
     for case in cases:
         t, lamp, sg, star, flash = case[:5]
         fade = case[5] if len(case) > 5 else 256
+        star_i = case[6] if len(case) > 6 else 0
         tag = (f"{int(t)}_{'none' if lamp is None else int(lamp)}_{sg}"
-               f"_{'n' if star is None else star}_{flash}_{fade}")
+               f"_{'n' if star is None else star}_{flash}_{fade}_{star_i}")
         raw = os.path.join(ROOT, 'build_host', f'frame_{tag}.raw')
         cmd = [BIN, str(int(t)), raw, os.path.join(ROOT, 'assets')]
         lobes = []
         cmd += [str(lamp) if lamp is not None else '0',
                 '1.0' if lamp is not None else '0.0', str(sg),
                 str(star if star is not None else -1), str(flash),
-                str(fade)]
+                str(fade), str(star_i)]
         if lamp is not None:
             lobes = [F.Lobe(np.radians(lamp), 1.0, 0.95)]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
         got = np.fromfile(raw, np.uint16).reshape(H, W)
         want = V.render_frame(assets, meta, t_ms=t, lobes=lobes, upscale=2,
                               frame=0, snd_gain=sg, star=star,
-                              star_flash=flash, gain_num=fade)
+                              star_flash=flash, gain_num=fade, star_i=star_i)
 
         same = int((got == want).sum())
         pct = 100.0 * same / got.size
@@ -98,7 +107,7 @@ def main(argv):
                    P.rgb565_to_rgb8(want).astype(int))
         print(f"  t={t:7.0f} lamp={str(lamp):>5} snd={sg:3d} "
               f"star={'    -' if star is None else f'{star:5d}'} fl={flash:3d} "
-              f"fade={fade:3d} : "
+              f"fade={fade:3d} p{star_i:2d} : "
               f"exact {pct:6.2f}%   "
               f"max channel delta {d.max():3d}   mean {d.mean():.4f}")
         worst = max(worst, d.max())

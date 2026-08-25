@@ -99,10 +99,15 @@ SND_WAVES_PER_CYCLE = 4  # wavelengths spanned by one u8 phase wrap
 # geodesic trace already produces, so the double image, its separation and the
 # Einstein ring all come out of the same integrator that draws the disk.
 # --------------------------------------------------------------------------
-STAR_BETA0_DEG = 11.0    # starting angular offset from the hole
+STAR_N_PATHS   = 30      # distinct stars baked; one is drawn per event
+STAR_BETA0_DEG = 11.0    # starting angular offset from the hole (population mean)
 STAR_SWEEP_RAD = 2.2     # azimuth swept while falling in
 STAR_STEPS     = 192
-STAR_SEARCH_DEG = 0.32   # angular radius of the source
+STAR_SEARCH_DEG = 0.32   # angular radius of the source -- the reference size.
+                         # 0.32 deg at the scene's 60 r_s is a body of radius
+                         # 0.335 r_s: a 1.4 solar-radius star for a 1e6 Msun
+                         # hole.  generate_lut.py spreads the population around
+                         # it, 0.18..0.55 deg == 0.8..2.4 solar radii.
 STAR_RING_COVERAGE = 0.55  # fraction of azimuth bins filled -> it is a ring,
                            # not two opposite images
 STAR_TIDAL_DEG = 0.10    # inside this the star is torn apart

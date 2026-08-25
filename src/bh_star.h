@@ -36,6 +36,17 @@ typedef enum {
 
 void bh_star_init(void);
 
+// Pin the random sequence.  Without it every unit shows the same thirty stars
+// in the same order, since the core's RNG is not seeded per boot; with it the
+// host test gets a repeatable sequence out of the same code path.
+void bh_star_seed(uint32_t seed);
+
+// Which of the BH_STAR_COUNT baked paths is currently falling in.
+uint8_t bh_star_index(void);
+
+// Force a particular path.  For the host comparison, which walks several.
+void bh_star_select(uint8_t i);
+
 // Start an event now.  Called automatically on a timer; exposed so a touch or
 // a loud enough sound could set one off.
 void bh_star_trigger(uint32_t now_ms);

@@ -114,6 +114,10 @@ int main(int argc, char **argv)
     // argv[7] is the position along the tidal-disruption path in 1/256ths of
     // a baked step (negative for none) and argv[8] the disruption flash.
     if (argc > 7) {
+        // argv[10] picks which of the baked paths, so the comparison covers
+        // more than path 0.
+        bh_star_seed(1);
+        bh_star_select((uint8_t)((argc > 10) ? atoi(argv[10]) : 0));
         bh_star_set_step_q8((int32_t)atol(argv[7]),
                             (uint8_t)((argc > 8) ? atoi(argv[8]) : 0));
         bh_star_splat(fade);

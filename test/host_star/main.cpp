@@ -86,8 +86,9 @@ int main(int argc, char **argv)
     f.fade_q8 = 256;
     bh_feed_init(&f);
     bh_star_init();
+    bh_star_seed(0xC0FFEEu);      // pinned, so the sequence is repeatable
 
-    printf("t_ms,phase,acc_q8,r0,b0,r1,b1,flash\n");
+    printf("t_ms,phase,acc_q8,r0,b0,r1,b1,flash,star\n");
     for (uint32_t t = 0; t <= total; t += step) {
         bh_feed_decay(&f);
         bh_star_tick(t, &f);
@@ -100,9 +101,9 @@ int main(int argc, char **argv)
         const bh_star_step_t *s = bh_star_current();
         if (s) { r0 = s->img[0].r; b0 = s->img[0].b;
                  r1 = s->img[1].r; b1 = s->img[1].b; }
-        printf("%u,%d,%u,%d,%d,%d,%d,%d\n", (unsigned)t, (int)bh_star_phase(),
+        printf("%u,%d,%u,%d,%d,%d,%d,%d,%u\n", (unsigned)t, (int)bh_star_phase(),
                (unsigned)bh_star_accretion_q8(), r0, b0, r1, b1,
-               (int)bh_star_flash());
+               (int)bh_star_flash(), (unsigned)bh_star_index());
     }
     return 0;
 }

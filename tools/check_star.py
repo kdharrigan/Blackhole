@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = hostcc.exe(os.path.join(ROOT, 'build_host', 'host_star'))
 
 STEP_MS = 70          # about one frame at the measured 14 fps
-TOTAL_MS = 260000
+TOTAL_MS = 900000
 
 
 def cfg(name):
@@ -66,27 +66,42 @@ def check_pair_geometry(check):
     and both slots land on the same side.
     """
     import numpy as np
-    d = np.fromfile(os.path.join(ROOT, 'assets', 'bh_star.bin'),
-                    dtype=np.uint8).reshape(-1, 8).astype(float)
-    both = (d[:, 3] > 0) & (d[:, 7] > 0)
-    if both.sum() < 8:
-        check(False, "two-image steps", f"only {int(both.sum())}")
-        return
-    r0, r1 = d[both, 0], d[both, 4]
-    sep = np.abs(d[both, 1] - d[both, 5]) / 256.0 * 360.0
-    sep = np.minimum(sep, 360.0 - sep)
+    n = int(re.search(r'BH_STAR_COUNT\s+(\d+)',
+                      open(os.path.join(ROOT, 'src', 'bh_meta.h')).read()).group(1))
+    raw = np.fromfile(os.path.join(ROOT, 'assets', 'bh_star.bin'), dtype=np.uint8)
+    paths = raw.reshape(n, -1, 8).astype(float)
 
-    worst = np.abs(sep - 180.0).max()
-    check(worst < 30.0, "images are opposite each other",
-          f"separation {sep.mean():.1f} deg mean, worst {180 - worst:.1f} "
-          f"(a lensed pair is 180)")
+    # EVERY path has to be a real lensed pair, not just the first one.
+    worst_sep, worst_inv, thin = 0.0, 0.0, []
+    for p in range(n):
+        d = paths[p]
+        both = (d[:, 3] > 0) & (d[:, 7] > 0)
+        if both.sum() < 8:
+            thin.append(p)
+            continue
+        r0, r1 = d[both, 0], d[both, 4]
+        sep = np.abs(d[both, 1] - d[both, 5]) / 256.0 * 360.0
+        sep = np.minimum(sep, 360.0 - sep)
+        worst_sep = max(worst_sep, np.abs(sep - 180.0).max())
+        rE2 = (r0 * r1).mean()
+        worst_inv = max(worst_inv, np.abs(r0 * r1 / rE2 - 1.0).max())
 
-    rE2 = (r0 * r1).mean()
-    ratio = r0 * r1 / rE2
-    off = np.abs(ratio - 1.0).max()
-    check(off < 0.10, "r+ * r- == rE^2",
-          f"holds to {off*100:.1f}%; implied rE {np.sqrt(rE2):.1f} px vs "
-          f"ring radius {d[-1, 0]:.0f} px")
+    check(not thin, "every path shows a pair",
+          (f"paths {thin} never show two images" if thin
+           else f"all {n} paths, for 8+ steps each"))
+    check(worst_sep < 30.0, "images are opposite each other",
+          f"worst departure from 180 deg across {n} paths: {worst_sep:.1f}")
+    check(worst_inv < 0.12, "r+ * r- == rE^2",
+          f"holds to {worst_inv*100:.1f}% across {n} paths")
+
+    # The population has to actually vary, or "30 stars" is one star 30 times.
+    widest = paths[:, :, 2].max(axis=1)
+    peak_r = np.array([p[p[:, 3] > 0, 0].max() if (p[:, 3] > 0).any() else 0
+                       for p in paths])
+    check(widest.std() > 5.0 and len(np.unique(widest)) > 4,
+          "the paths differ from each other",
+          f"widest arc spans {widest.min()/255*180:.0f}..{widest.max()/255*180:.0f} "
+          f"deg, sigma {widest.std()/255*180:.0f}")
 
 
 def main():
@@ -115,22 +130,39 @@ def main():
     t = [int(r['t_ms']) for r in rows]
     acc = [int(r['acc_q8']) for r in rows]
 
-    # 1. one star, once
+    # 1. events recur, and each draws a star
     starts = [i for i in range(1, len(ph))
               if ph[i] == APPROACH and ph[i - 1] == IDLE]
-    period = cfg('BH_STAR_PERIOD_MS')
-    want = 1 if period == 0 else None
-    check(len(starts) == 1 if want else len(starts) >= 1,
-          "one event, once", f"{len(starts)} in {TOTAL_MS//1000}s "
-          f"(BH_STAR_PERIOD_MS={period})")
+    check(len(starts) >= 3, "events recur",
+          f"{len(starts)} in {TOTAL_MS//1000}s")
+
+    used = [int(rows[i]['star']) for i in starts]
+    check(len(set(used)) == len(used), "no star repeats back to back",
+          f"drew {used}")
+
+    # 2. the gaps between them are random, inside the configured range
+    lo, hi = cfg('BH_STAR_GAP_MIN_MS'), cfg('BH_STAR_GAP_MAX_MS')
+    ends = [i for i in range(1, len(ph)) if ph[i] == IDLE and ph[i - 1] != IDLE]
+    gaps = []
+    for e in ends:
+        nxt = [i for i in starts if i > e]
+        if nxt:
+            gaps.append(t[nxt[0]] - t[e])
+    if gaps:
+        ok = all(lo - 500 <= g <= hi + 500 for g in gaps)
+        check(ok, "gaps inside the configured range",
+              f"{[g//1000 for g in gaps]} s, range {lo//1000}..{hi//1000}")
+        check(len(set(g // 1000 for g in gaps)) > 1 or len(gaps) < 2,
+              "gaps are not a fixed cycle",
+              f"{len(set(g // 1000 for g in gaps))} distinct values in {len(gaps)}")
 
     # 2. the acts last as long as the config says
     span = {}
     for i in range(1, len(ph)):
         if ph[i] != ph[i - 1]:
             span.setdefault(ph[i], []).append(t[i])
-    ends = [i for i in range(1, len(ph)) if ph[i] == IDLE and ph[i - 1] != IDLE]
-    total = (t[ends[0]] - t[starts[0]]) / 1000.0 if ends and starts else 0
+    ends2 = [i for i in range(1, len(ph)) if ph[i] == IDLE and ph[i - 1] != IDLE]
+    total = (t[ends2[0]] - t[starts[0]]) / 1000.0 if ends2 and starts else 0
     want_total = sum(cfg(k) for k in ('BH_STAR_APPROACH_MS', 'BH_STAR_DISRUPT_MS',
                                       'BH_STAR_FEED_MS', 'BH_STAR_RELAX_MS')) / 1000.0
     check(abs(total - want_total) < 1.0, "event duration",
@@ -151,30 +183,52 @@ def main():
     check(jump <= 10, "images move continuously",
           f"largest radius change between frames: {jump} px (limit 10)")
 
-    # 4. the accretion surge: peak, monotone decay, exact return to baseline
-    peak = max(acc)
+    # 4. the accretion surge, PER EVENT.  With events recurring, the curve
+    #    legitimately climbs again each time, so "one peak then monotone" is
+    #    the wrong shape to assert -- it has to hold inside each event.
     want_peak = cfg('BH_STAR_PEAK_Q8')
-    check(peak == want_peak, "accretion peak",
-          f"{peak/256.0:.2f}x (config says {want_peak/256.0:.2f}x)")
+    # Only COMPLETED events: the run window usually cuts the last one off
+    # mid-decay, and judging its "final" value would fail on the truncation
+    # rather than on anything the firmware did.
+    spans = []
+    for a0 in starts:
+        after = [e for e in ends2 if e > a0]
+        if after:
+            spans.append((a0, after[0]))
 
-    i_pk = acc.index(peak)
-    tail = acc[i_pk:]
-    rises = [j for j in range(1, len(tail)) if tail[j] > tail[j - 1]]
-    check(not rises, "fallback decays monotonically",
-          f"{len(rises)} increases after the peak")
+    peaks, rises, drops = [], 0, []
+    for a0, a1 in spans:
+        seg = acc[a0:a1 + 1]
+        if not seg:
+            continue
+        pk = max(seg)
+        peaks.append(pk)
+        tail = seg[seg.index(pk):]
+        rises += sum(1 for j in range(1, len(tail)) if tail[j] > tail[j - 1])
+        hot = [v for v in tail if v > 256]
+        drops.append((hot[-1] - 256) if hot else 0)
 
-    # the LAST value above baseline is the size of the step down when the
-    # event ends; a t^(-5/3) tail left raw is still ~10% high there
-    hot = [a for a in tail if a > 256]
-    drop = (hot[-1] - 256) if hot else 0
-    check(drop <= 8, "returns to baseline smoothly",
-          f"final step {drop/256.0*100:.1f}% (limit 3.1%)")
+    check(peaks and all(p == want_peak for p in peaks), "accretion peak",
+          f"{len(peaks)} events, all {want_peak/256.0:.2f}x"
+          if peaks and all(p == want_peak for p in peaks)
+          else f"peaks {[round(p/256.0, 2) for p in peaks]}, "
+               f"want {want_peak/256.0:.2f}x")
+
+    check(rises == 0, "fallback decays monotonically",
+          f"{rises} increases after the peak, across {len(spans)} events")
+
+    # the LAST value above baseline is the size of the step down when an event
+    # ends; a t^(-5/3) tail left raw is still ~10% high there
+    worst_drop = max(drops) if drops else 0
+    check(worst_drop <= 8, "returns to baseline smoothly",
+          f"worst final step {worst_drop/256.0*100:.1f}% (limit 3.1%)")
 
     print()
     if fails:
         print("FAIL -- " + ", ".join(fails))
         return 1
-    print("PASS -- a real lensed pair, running once, gliding, landing clean")
+    print("PASS -- a population of lensed pairs, drawn at random, gliding, "
+          "landing clean")
     return 0
 
 

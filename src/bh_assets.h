@@ -67,7 +67,7 @@ extern const uint8_t  *bh_traj_data;     // BH_N_TRAJ * BH_TRAJ_ROWS * 3
 extern const uint8_t  *bh_snd_data;      // BH_RENDER_W*H*2  (phase, amp|tint)
 extern const uint8_t  *bh_snd_front_data;// 256, wavefront x packet envelope
 extern const uint8_t  *bh_snd_ramp_data; // 256*3, additive acoustic ramp
-extern const uint8_t  *bh_star_data;     // BH_STAR_STEPS * 8, TDE image path
+extern const uint8_t  *bh_star_data;     // BH_STAR_COUNT*BH_STAR_STEPS*8
 #if BH_FEED_GLOW
 extern const uint16_t *bh_screen_data;   // BH_RENDER_W*H, (angle<<8)|radius
 #endif
