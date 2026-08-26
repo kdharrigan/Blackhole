@@ -45,6 +45,11 @@ def main(argv):
              (7777.0, 137.0, 0, None, 0),
              (600.0, None, 256, None, 0), (2100.0, None, 140, None, 0),
              (5000.0, 45.0, 256, None, 0),
+             # Acoustic phase marches as (t*256)/BH_SND_PERIOD_MS.  The three
+             # cases above all land where truncation and rounding agree, which
+             # hid a real off-by-one for a long time -- these do not.
+             (4321.0, None, 140, None, 0), (777.0, None, 200, None, 0),
+             (1234.0, 45.0, 96, None, 0), (9999.0, None, 256, None, 0),
              # The tidal disruption: one image, two images, the ring, and the
              # flash -- over sky and over the disk.  Positions are in 1/256ths
              # of a baked step, and the odd ones land BETWEEN steps, which is
@@ -69,7 +74,11 @@ def main(argv):
              (900.0, None, 0, 48_896, 0, 256, 7),
              (900.0, None, 0, 31_000, 0, 256, 13),
              (3000.0, None, 0, 48_896, 0, 256, 21),
-             (3000.0, 45.0, 0, 40_000, 0, 256, 29)]
+             (3000.0, 45.0, 0, 40_000, 0, 256, 29),
+             # the smoothed 2x upscale, over sky, disk, sound and a star
+             (0.0, None, 0, None, 0, 256, 0, 1),
+             (4321.0, 45.0, 140, None, 0, 256, 0, 1),
+             (3000.0, None, 0, 48_896, 0, 256, 18, 1)]
 
     cc = hostcc.find()
     if cc is None:
@@ -87,22 +96,24 @@ def main(argv):
         t, lamp, sg, star, flash = case[:5]
         fade = case[5] if len(case) > 5 else 256
         star_i = case[6] if len(case) > 6 else 0
+        smooth = case[7] if len(case) > 7 else 0
         tag = (f"{int(t)}_{'none' if lamp is None else int(lamp)}_{sg}"
-               f"_{'n' if star is None else star}_{flash}_{fade}_{star_i}")
+               f"_{'n' if star is None else star}_{flash}_{fade}_{star_i}_{smooth}")
         raw = os.path.join(ROOT, 'build_host', f'frame_{tag}.raw')
         cmd = [BIN, str(int(t)), raw, os.path.join(ROOT, 'assets')]
         lobes = []
         cmd += [str(lamp) if lamp is not None else '0',
                 '1.0' if lamp is not None else '0.0', str(sg),
                 str(star if star is not None else -1), str(flash),
-                str(fade), str(star_i)]
+                str(fade), str(star_i), str(smooth)]
         if lamp is not None:
             lobes = [F.Lobe(np.radians(lamp), 1.0, 0.95)]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
         got = np.fromfile(raw, np.uint16).reshape(H, W)
         want = V.render_frame(assets, meta, t_ms=t, lobes=lobes, upscale=2,
                               frame=0, snd_gain=sg, star=star,
-                              star_flash=flash, gain_num=fade, star_i=star_i)
+                              star_flash=flash, gain_num=fade, star_i=star_i,
+                              smooth=bool(smooth))
 
         same = int((got == want).sum())
         pct = 100.0 * same / got.size
@@ -112,7 +123,7 @@ def main(argv):
                    P.rgb565_to_rgb8(want).astype(int))
         print(f"  t={t:7.0f} lamp={str(lamp):>5} snd={sg:3d} "
               f"star={'    -' if star is None else f'{star:5d}'} fl={flash:3d} "
-              f"fade={fade:3d} p{star_i:2d} : "
+              f"fade={fade:3d} p{star_i:2d}{' sm' if smooth else '   '} : "
               f"exact {pct:6.2f}%   "
               f"max channel delta {d.max():3d}   mean {d.mean():.4f}")
         worst = max(worst, d.max())

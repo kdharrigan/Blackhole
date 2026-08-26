@@ -123,6 +123,9 @@ int main(int argc, char **argv)
         bh_star_splat(fade);
     }
 
+    // argv[11] selects the smoothed upscale.
+    bh_blit_set_smooth(argc > 11 && atoi(argv[11]) != 0);
+
     uint16_t *fb = (uint16_t *)malloc((size_t)BH_PANEL_W * BH_PANEL_H * 2);
     bh_blit(fb, 0);
 

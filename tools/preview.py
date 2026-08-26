@@ -165,7 +165,13 @@ def render_acoustic(assets, meta, t_ms=0, snd_gain=256):
     if snd_gain <= 0:
         return np.zeros(assets.snd.shape[:2], dtype=np.uint8)
     period = int(meta['BH_SND_PERIOD_MS'])
-    tphase = int(round(t_ms * 256.0 / period)) & 0xFF
+    # Integer division, TRUNCATING, because that is what the C does:
+    #     tph = (uint8_t)(((uint64_t)t_ms * 256u) / BH_SND_PERIOD_MS)
+    # Rounding here instead put the whole wavefront pattern one phase step
+    # ahead of the panel for about three timestamps in four.  Every acoustic
+    # case in compare_host.py happened to sit on a time where truncation and
+    # rounding agree, which is why it went unnoticed.
+    tphase = ((int(t_ms) * 256) // period) & 0xFF
     ph = (assets.snd[:, :, 0].astype(np.int32) + tphase) & 0xFF
     f = assets.snd_front[ph].astype(np.int32)
     a = assets.snd[:, :, 1].astype(np.int32)
@@ -362,7 +368,35 @@ def splat_star(assets, idx, star_q, flash=0, gain_num=256, star_i=0):
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
-def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0)):
+
+def _smooth_upscale(idx):
+    """Model blit_smooth(): the index interpolated at the 2x half-pixel offsets.
+
+    Weights 9:3:3:1, integer, same order as the C.  A pixel with any sky
+    neighbour keeps its own value -- blending toward zero at the disk's edge
+    would drag it into the ramp's dead toe and eat the starfield there."""
+    h, w = idx.shape
+    c = idx.astype(np.int32)
+    up = np.vstack([c[:1], c[:-1]])
+    dn = np.vstack([c[1:], c[-1:]])
+    lt = np.hstack([c[:, :1], c[:, :-1]])
+    rt = np.hstack([c[:, 1:], c[:, -1:]])
+    out = np.zeros((h * 2, w * 2), np.int32)
+    for dy in (0, 1):
+        v = dn if dy else up
+        vl = np.hstack([v[:, :1], v[:, :-1]])
+        vr = np.hstack([v[:, 1:], v[:, -1:]])
+        base = (c << 3) + c + (v << 1) + v
+        for dx in (0, 1):
+            nx, nd = (rt, vr) if dx else (lt, vl)
+            blend = (base + (nx << 1) + nx + nd) >> 4
+            keep = (nx == 0) | (v == 0) | (nd == 0)
+            out[dy::2, dx::2] = np.where(c == 0, 0, np.where(keep, c, blend))
+    return out.astype(np.uint8)
+
+
+def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0),
+         smooth=False):
     """2x upscale + ordered Bayer dither into RGB565, mirroring bh_blit.cpp.
 
     The dither is evaluated at *destination* resolution, which is why the
@@ -370,7 +404,10 @@ def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0)):
     """
     h, w = idx.shape
     H, W = h * upscale, w * upscale
-    src = np.repeat(np.repeat(idx, upscale, axis=0), upscale, axis=1)
+    if smooth and upscale == 2:
+        src = _smooth_upscale(idx)
+    else:
+        src = np.repeat(np.repeat(idx, upscale, axis=0), upscale, axis=1)
     sky = np.repeat(np.repeat(assets.sky, upscale, axis=0), upscale, axis=1)
     snd_up = (np.repeat(np.repeat(snd, upscale, axis=0), upscale, axis=1)
               if snd is not None else None)
@@ -403,7 +440,7 @@ def blit(assets, idx, snd=None, upscale=2, dither=True, dither_offset=(0, 0)):
 
 def render_frame(assets, meta, t_ms=0, lobes=None, upscale=2, gain_num=256,
                  dither=True, frame=0, snd_gain=0, star=None, star_flash=0,
-                 star_i=0):
+                 star_i=0, smooth=False):
     """star is the position along the tidal-disruption path in 1/256ths of a
     baked step -- the same units the firmware's set_step_q8() takes."""
     idx = render_indices(assets, meta, t_ms, lobes, gain_num)
@@ -411,7 +448,7 @@ def render_frame(assets, meta, t_ms=0, lobes=None, upscale=2, gain_num=256,
         idx = splat_star(assets, idx, star, star_flash, gain_num, star_i)
     snd = render_acoustic(assets, meta, t_ms, snd_gain) if snd_gain else None
     off = (frame & 3, (frame * 3) & 3)      # animate the dither matrix offset
-    return blit(assets, idx, snd, upscale, dither, off)
+    return blit(assets, idx, snd, upscale, dither, off, smooth)
 
 
 def main(argv=None):

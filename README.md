@@ -95,6 +95,39 @@ bake. To regenerate them (≈65 s): `py run.py bake`.
    into the table below.
 5. Set `-DBH_BRINGUP=0` and flash the screensaver.
 
+### It looks grainy
+
+Two different things get called that, and only one of them is grain.
+
+**Crawling noise over the whole image.** The dither offset used to move every
+frame. That trades a fixed pattern for temporal averaging, which only works if
+the eye integrates the frames — and at this board's ~14 fps it does not.
+Measured on a completely frozen scene, animating the offset changes **11.7% of
+the panel every frame** by about 7/255. That is the grain. `BH_DITHER_ANIMATE`
+now defaults to 0, and it costs nothing: shifting a tiled mask does not change
+its spatial statistics, so the banding figure is identical either way. Turn it
+back on above ~40 fps, where the averaging would actually be perceived.
+
+The dither *mask* is not worth touching, incidentally. 8×8 Bayer and a 32×32
+blue-noise mask both come within 2% of the 4×4 on visible (low-frequency)
+residual, because what is left is dominated by the 2× block structure and the
+256-entry ramp, not by the pattern.
+
+**Blockiness.** The render buffer is 240×240 and the panel is 480×480, so every
+pixel is a 2×2 block and the disk's filaments stair-step. `-DBH_BLIT_SMOOTH=1`
+interpolates the *index* at the four half-pixel offsets (weights 9:3:3:1) so
+the blocks become a continuous surface. No extra flash and no bigger LUT.
+
+It is off by default because it is not free: measured on the host, the smoothed
+blit costs **2.0×** the plain one. The blit is already this board's frame-rate
+bottleneck, so that is an upper bound rather than a prediction — on the device
+the blit is largely PSRAM-write-bound and some of the extra arithmetic will
+hide behind those stalls. Build it, read the HUD's `blit` and `fps`, and decide.
+
+Rendering natively at 480×480 is the other answer and a worse one: the index
+buffer would go from 57 KB to 230 KB, which does not fit in internal SRAM, and
+the ray LUT would quadruple to 691 KB. The render cost quadruples with it.
+
 ### The sound waves are missing
 
 The microphone is not switched off by anything — `bh_audio_init()` runs before

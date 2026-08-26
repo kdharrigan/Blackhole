@@ -26,10 +26,23 @@
 #define BH_DITHER 1
 #endif
 
-// Animate the dither matrix offset per frame so the pattern does not read as
-// fixed texture.
+// Animating the dither offset per frame trades a fixed pattern for temporal
+// averaging -- which only works if the eye integrates the frames.  At this
+// board's ~14 fps it does not: measured on a completely frozen scene, moving
+// the offset changes 11.7% of the panel every frame by about 7/255, and that
+// reads as crawling grain over the whole image.  It costs nothing to leave
+// off, because shifting a tiled mask does not change its spatial statistics --
+// the banding figure is identical either way.  Turn it back on if this ever
+// runs above ~40 fps, where the averaging would actually be perceived.
 #ifndef BH_DITHER_ANIMATE
-#define BH_DITHER_ANIMATE 1
+#define BH_DITHER_ANIMATE 0
+#endif
+
+// Interpolate the index across the 2x upscale rather than repeating it.  The
+// blit is this board's frame-rate bottleneck, so this is off until measured on
+// hardware: -DBH_BLIT_SMOOTH=1.
+#ifndef BH_BLIT_SMOOTH
+#define BH_BLIT_SMOOTH 0
 #endif
 
 // Acoustic layer: microphone-driven wavefronts falling into the hole.
